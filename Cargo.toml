@@ -30,6 +30,7 @@ tpt-nova-viz-annotate = { path = "crates/tpt-nova-viz-annotate", version = "0.1.
 tpt-nova-viz-volume = { path = "crates/tpt-nova-viz-volume", version = "0.1.0" }
 tpt-nova-viz-camera = { path = "crates/tpt-nova-viz-camera", version = "0.1.0" }
 tpt-nova-viz-export = { path = "crates/tpt-nova-viz-export", version = "0.1.0" }
+tpt-nova-viz-render = { path = "crates/tpt-nova-viz-render", version = "0.1.0" }
 
 # Upstream tpt-nova (path siblings, see README.md)
 tpt-nova-ecs = { path = "../tpt-nova/crates/tpt-nova-ecs", version = ">=0.1.0,<0.2.0" }

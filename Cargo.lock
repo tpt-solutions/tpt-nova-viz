@@ -1138,6 +1138,7 @@ dependencies = [
  "tpt-nova-ecs",
  "tpt-nova-viz-cad",
  "tpt-nova-viz-core",
+ "tpt-nova-viz-render",
 ]
 
 [[package]]
@@ -1179,6 +1180,7 @@ version = "0.1.0"
 dependencies = [
  "tpt-nova-ecs",
  "tpt-nova-viz-core",
+ "tpt-nova-viz-render",
 ]
 
 [[package]]

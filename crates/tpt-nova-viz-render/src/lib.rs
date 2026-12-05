@@ -16,5 +16,7 @@
 //!   Tests that need a GPU check for one and skip otherwise.
 
 mod gpu;
+mod raycast;
 
 pub use gpu::{GpuRenderer, Scene, SceneLine, ScenePoint, SceneTriangle, TARGET_FORMAT};
+pub use raycast::{RayView, RaycastParams};

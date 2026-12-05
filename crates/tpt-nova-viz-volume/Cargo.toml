@@ -12,6 +12,7 @@ categories = ["graphics", "science"]
 
 [dependencies]
 tpt-nova-viz-core.workspace = true
+tpt-nova-viz-render.workspace = true
 tpt-nova-ecs.workspace = true
 
 [[bench]]

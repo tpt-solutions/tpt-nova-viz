@@ -20,11 +20,11 @@ Input points must be in metres. Convert model units with `CadUnits::convert` fir
 
 ## Overlay
 
-`render_measurement` draws each visible measurement as lines between its defining points into an RGBA image: distance, radius and diameter as an open polyline, angles as two legs, and area as a closed outline. Volumes draw nothing. Arcs and text labels are not drawn.
+`render_measurement` draws each visible measurement into an RGBA image: distance as an open polyline, angles as two legs with an arc at the vertex, radius and diameter as the circle through their three points, and area as a closed outline. Volumes draw nothing. Text labels are not drawn.
 
 ## Not yet implemented
 
-- Arcs for angles and radii, and text labels.
+- Text labels (needs a font).
 - The `measurement_render_driver` as a registered driver.
 
 Tracked in [TODO.md](../../TODO.md) under Phase 3.

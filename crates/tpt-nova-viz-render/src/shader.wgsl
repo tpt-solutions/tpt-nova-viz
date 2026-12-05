@@ -3,6 +3,8 @@
 
 struct Uniforms {
     view_proj: mat4x4<f32>,
+    // x: width, y: height, in pixels
+    viewport: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -11,6 +13,9 @@ struct VsIn {
     @location(0) position: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) color: vec4<f32>,
+    // Point sprites: corner in -0.5..0.5 of the square, size in pixels. Zero for other vertices.
+    @location(3) corner: vec2<f32>,
+    @location(4) size: f32,
 };
 
 struct VsOut {
@@ -22,7 +27,9 @@ struct VsOut {
 @vertex
 fn vs_main(v: VsIn) -> VsOut {
     var o: VsOut;
-    o.clip = u.view_proj * vec4<f32>(v.position, 1.0);
+    let clip = u.view_proj * vec4<f32>(v.position, 1.0);
+    let offset = v.corner * v.size * 2.0 / u.viewport.xy;
+    o.clip = vec4<f32>(clip.xy + offset * clip.w, clip.z, clip.w);
     o.normal = v.normal;
     o.color = v.color;
     return o;

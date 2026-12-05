@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Piecewise-linear curves and transfer-function evaluation.
-use crate::TransferFunction;
+use crate::{TransferControlPoint, TransferFunction};
 use tpt_nova_viz_core::Color;
 
 /// Piecewise-linear curve over x. Points are kept sorted by x; evaluation clamps at the ends.
@@ -60,6 +60,23 @@ impl Curve {
 }
 
 impl TransferFunction {
+    /// Adds a colour control point at `value`, keeping the list sorted by value. Non-finite
+    /// values are ignored. Returns the index the point was inserted at.
+    pub fn add_control_point(&mut self, value: f32, color: Color) -> Option<usize> {
+        if !value.is_finite() {
+            return None;
+        }
+        let index = self.control_points.partition_point(|c| c.value <= value);
+        self.control_points
+            .insert(index, TransferControlPoint { value, color });
+        Some(index)
+    }
+
+    /// Removes the colour control point at `index`, if it exists.
+    pub fn remove_control_point(&mut self, index: usize) -> Option<TransferControlPoint> {
+        (index < self.control_points.len()).then(|| self.control_points.remove(index))
+    }
+
     /// Colour and opacity (alpha) for a scalar value.
     pub fn evaluate(&self, value: f32) -> Color {
         let cps = &self.control_points;
@@ -104,7 +121,6 @@ pub fn window_level(value: f32, window: f32, level: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::TransferControlPoint;
 
     #[test]
     fn curve_interpolates_and_clamps() {
@@ -143,5 +159,35 @@ mod tests {
         assert!((window_level(-100.0, 400.0, 40.0) - 0.15).abs() < 1e-6);
         assert!((window_level(40.0, 400.0, 40.0) - 0.5).abs() < 1e-6);
         assert_eq!(window_level(1000.0, 400.0, 40.0), 1.0);
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+
+    #[test]
+    fn control_points_stay_sorted_and_removable() {
+        let mut tf = TransferFunction {
+            control_points: vec![TransferControlPoint {
+                value: 0.0,
+                color: Color::BLACK,
+            }],
+            opacity_curve: Curve::new(vec![(0.0, 0.0), (1.0, 1.0)]),
+        };
+        assert_eq!(
+            tf.add_control_point(1.0, Color::rgba(1.0, 1.0, 1.0, 1.0)),
+            Some(1)
+        );
+        assert_eq!(
+            tf.add_control_point(0.5, Color::rgba(1.0, 0.0, 0.0, 1.0)),
+            Some(1)
+        );
+        assert_eq!(tf.add_control_point(f32::NAN, Color::BLACK), None);
+        let values: Vec<f32> = tf.control_points.iter().map(|c| c.value).collect();
+        assert_eq!(values, vec![0.0, 0.5, 1.0]);
+        assert_eq!(tf.remove_control_point(1).map(|c| c.value), Some(0.5));
+        assert!(tf.remove_control_point(9).is_none());
+        assert_eq!(tf.control_points.len(), 2);
     }
 }

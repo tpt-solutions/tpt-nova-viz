@@ -3,15 +3,17 @@
 //! PDF, scene export to OBJ, STL and glTF, and MP4 through an external `ffmpeg` process.
 //!
 //! No ffmpeg library is linked; MP4 export needs `ffmpeg` on the PATH and reports
-//! `VizError::MissingTool` otherwise. Framebuffer capture from a live GPU is not implemented;
-//! images come from the CPU renderers in `tpt-nova-viz-volume`.
+//! `VizError::MissingTool` otherwise. [`export_gpu_frame`] writes a frame rendered by the headless
+//! GPU renderer in `tpt-nova-viz-render`. Capture from a live window is not implemented.
 
+mod gpu_capture;
 mod image_export;
 mod job;
 mod pdf;
 mod scene;
 mod video;
 
+pub use gpu_capture::export_gpu_frame;
 pub use image_export::{
     encode_jpeg, encode_png, write_image, ImageEncoder, JpegEncoder, PngEncoder,
 };

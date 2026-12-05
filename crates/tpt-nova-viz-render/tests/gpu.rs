@@ -65,6 +65,7 @@ fn point_is_drawn_in_its_exact_colour() {
     s.points.push(ScenePoint {
         position: DVec3::ZERO,
         color: [255, 0, 0, 255],
+        size: 1.0,
     });
     let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
     let img = r.render(&s, &cam, 64, 64).unwrap();
@@ -163,6 +164,7 @@ fn large_offsets_keep_relative_positions() {
     s.points.push(ScenePoint {
         position: DVec3::new(far + 0.5, 0.0, 0.0),
         color: [255, 0, 0, 255],
+        size: 1.0,
     });
     let img = r.render(&s, &camera(eye, target), 64, 64).unwrap();
     assert!(
@@ -186,4 +188,24 @@ fn zero_size_is_rejected() {
     let Some(mut r) = renderer() else { return };
     let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
     assert!(r.render(&scene(BG), &cam, 0, 8).is_err());
+}
+
+#[test]
+fn large_point_is_a_square_of_pixels() {
+    let Some(mut r) = renderer() else { return };
+    let mut s = scene(BG);
+    s.points.push(ScenePoint {
+        position: DVec3::ZERO,
+        color: [0, 0, 255, 255],
+        size: 8.0,
+    });
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let img = r.render(&s, &cam, 64, 64).unwrap();
+    let drawn = count_not(&img, BG);
+    assert!(
+        drawn.len() >= 30,
+        "an 8 px sprite covers a block: {}",
+        drawn.len()
+    );
+    assert!(drawn.iter().all(|p| *p == [0, 0, 255, 255]));
 }

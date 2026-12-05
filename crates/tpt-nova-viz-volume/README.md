@@ -30,6 +30,7 @@ Typical sources are medical CT and MRI scans, industrial CT, and gridded scienti
 
 **Rendering**
 
+- `render_dvr_gpu` is the same renderer on the GPU (`tpt-nova-viz-render`). It takes a `GpuRenderer` and matches `render_dvr` to within about one level per channel on the test volume. The transfer function is sampled into a 256-entry table, and the volume is uploaded on each call.
 - `render_dvr` is a CPU direct volume renderer. It casts rays from a `RayCamera` (eye, target, up and field of view) through the volume, accumulating colour and opacity along each ray. `RenderOptions` sets the quality parameters.
 - `render_dvr_region` renders a sub-region, so a large image can be produced tile by tile.
 
@@ -43,7 +44,6 @@ Typical sources are medical CT and MRI scans, industrial CT, and gridded scienti
 
 ## Not yet implemented
 
-- A GPU 3D-texture upload path and GPU raycasting.
 - Marching cubes. Isosurfaces use marching tetrahedra instead (see above).
 - An interactive transfer-function editor.
 - Compressed DICOM transfer syntaxes other than RLE (JPEG, JPEG 2000 and the rest). These return `Unsupported`.

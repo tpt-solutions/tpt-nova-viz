@@ -63,10 +63,13 @@ pub fn polygon_area(points: &[DVec3]) -> Result<f64, MeasureError> {
     if points.len() < 3 {
         return Err(MeasureError::Degenerate("polygon needs at least 3 points"));
     }
+    // Newell's sum is taken relative to the first vertex: the result is unchanged, but the
+    // terms stay polygon-sized instead of ~|offset|² when the polygon is far from the origin.
+    let origin = points[0];
     let mut n = DVec3::ZERO;
     for i in 0..points.len() {
-        let a = points[i];
-        let b = points[(i + 1) % points.len()];
+        let a = points[i] - origin;
+        let b = points[(i + 1) % points.len()] - origin;
         n += a.cross(b);
     }
     Ok(n.length() * 0.5)
@@ -88,7 +91,19 @@ pub fn circle_radius(a: DVec3, b: DVec3, c: DVec3) -> Result<f64, MeasureError> 
 /// Enclosed volume of a closed triangle mesh (divergence theorem). The result is only
 /// meaningful when the surface is closed and consistently oriented; its absolute value is returned.
 pub fn triangle_mesh_volume(triangles: &[[DVec3; 3]]) -> f64 {
-    let signed: f64 = triangles.iter().map(|t| t[0].dot(t[1].cross(t[2]))).sum();
+    // Measure from the bounding-box minimum rather than the world origin. The signed sum is
+    // the same for a closed mesh, but origin-based terms are ~|offset|³ and lose all precision
+    // when the mesh sits far from the origin.
+    let Some(min) = triangles.iter().flatten().copied().reduce(|a, b| a.min(b)) else {
+        return 0.0;
+    };
+    let signed: f64 = triangles
+        .iter()
+        .map(|t| {
+            let (a, b, c) = (t[0] - min, t[1] - min, t[2] - min);
+            a.dot(b.cross(c))
+        })
+        .sum();
     signed.abs() / 6.0
 }
 

@@ -4,9 +4,10 @@ Headless GPU rendering for [tpt-nova-viz](../../README.md), built on wgpu 30.
 
 ## What it draws
 
-- **Points** as single pixels (`ScenePoint`).
+- **Points** as single pixels, or as square sprites when `ScenePoint::size` is above 1 (`ScenePoint`).
 - **Lines** as one-pixel segments (`SceneLine`). No anti-aliasing and no dashes.
 - **Triangles** with flat shading and two-sided Lambert lighting (`SceneTriangle`).
+- **Volumes**: `GpuRenderer::render_volume` is a front-to-back DVR with the same sampling, window/level, clip plane and opacity correction as the CPU `render_dvr`. The transfer function is passed as a lookup table. The volume crate's `render_dvr_gpu` builds that table.
 
 `GpuRenderer::render` draws a `Scene` through a `ViewParams` into an `RgbaImage` and reads it back. Positions are rebased to the eye in `f64` before the cast to `f32`. The projection's GL depth range is remapped to wgpu's 0..1.
 
@@ -20,9 +21,10 @@ The tests need a GPU adapter. Without one each test prints a notice to stderr an
 
 ## Not yet implemented
 
-- Point sprites and point size.
+- Round or textured point sprites (sprites are squares).
 - Anti-aliased or dashed lines (the CPU overlays draw dashes).
-- Volume raycasting and depth-tested annotation text.
+- PBR shading (triangles use flat Lambert only).
+- Depth-tested annotation text.
 
 ## Part of tpt-nova-viz
 

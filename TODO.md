@@ -38,10 +38,10 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] LAZ parser. Decoded with the `laz` crate (deviation: not hand-written). Verified against PDAL `simple.laz` and `liblas-generated.laz` (`tests/fixtures`), which decode to the same 1,065 points as the uncompressed reference. Compressed data is buffered in memory.
 - [x] PTS and XYZ parsers (golden-file test on `tests/fixtures/sample.pts`).
 - [x] E57 parser via `load_file`, built on the `e57` crate (deviation: not hand-written). Verified against PDAL `A4.e57` (4 points, compressed vectors) and libE57Format `ColouredCubeFloat.e57` (7,680 points). `bunnyInt32.e57` was downloaded for manual checks and is not in the repo (its licence needs notices kept).
-- [ ] Out-of-core streaming (`pointcloud_stream_system`). (Residency and LRU budget are implemented, and `ChunkStore` reads and writes node chunks on disk, tested. The streaming system still works from the in-memory tree; it does not read the store yet.)
+- [ ] Out-of-core streaming (`pointcloud_stream_system`). (Residency and LRU budget are implemented, and `ChunkStore` reads and writes node chunks on disk, tested. Not done: the octree arena holds every point, so evicting a node frees nothing. Paging needs per-node point storage in `Octree`.)
 - [ ] Octree chunking / preprocessing for datasets larger than RAM. (`Octree::build` and `KdTree::build` are in-memory. `ChunkStore::write_nodes` can persist a built tree, but preprocessing does not stream input.)
 - [x] LOD selection by screen-space error (`pointcloud_lod_system`, shared by the octree and k-d tree).
-- [ ] Instanced point-sprite rendering (`pointcloud_render_system`). (Not implemented: point sprites and point size. Plain one-pixel points render on the GPU in `tpt-nova-viz-render`, tested on an RTX 3050. The system is not wired to the streaming state yet.)
+- [ ] Instanced point-sprite rendering (`pointcloud_render_system`). (Partial: `tpt-nova-viz-render` draws one-pixel points and square sprites of a set pixel size on the GPU, tested on an RTX 3050. Round sprites and the ECS system are not done.)
 - [ ] Chunk unloading and GPU memory budget. (Partial: CPU residency budget with `pointcloud_cleanup_system`; no GPU memory.)
 - [ ] Frustum culling; occlusion culling. (Frustum culling done; occlusion not.)
 - [ ] Seamless LOD transitions. (`detail_weight` gives the cross-fade value; the blend itself is renderer work and not done.)
@@ -76,7 +76,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Radius and diameter (three-point circle).
 - [x] `f64` math throughout; unit conversion tests.
 - [x] Real-time update (`measurement_update_system`).
-- [ ] Rendering of lines, arcs, labels (`measurement_render_system`). (`render_measurement` draws lines between the defining points on the CPU. Arcs for angles and radii, and text labels, are not drawn.)
+- [ ] Rendering of lines, arcs, labels (`measurement_render_system`). (`render_measurement` draws lines, angle arcs and radius circles on the CPU. Text labels are not drawn.)
 - [x] Point placement (`measurement_input_system`) from a resolved world point. (Binding to mouse or touch is up to the host; no device code in this crate.)
 - [x] Snap-to-surface (`snap_to_surface`).
 - [x] Measurement history and JSON export.
@@ -102,9 +102,9 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Raw (8/16-bit unsigned, float32) loader.
 - [x] NRRD loader (raw and ASCII encodings).
 - [x] DICOM loader (uncompressed and RLE Lossless, implicit or explicit VR, little endian; multi-slice stacks). JPEG and other compressed syntaxes return `Unsupported`.
-- [ ] 3D texture upload (`volume_upload_system`). (GPU; not implemented.)
-- [ ] Raycasting DVR with transfer function (`volume_render_system`). (CPU reference renderer `render_dvr` with opacity correction and clip planes; no GPU path.)
-- [ ] Transfer function UI/editing. (Not started. `Curve` has `insert` and `remove` as a model, with no interactive editor.)
+- [ ] 3D texture upload (`volume_upload_system`). (The GPU path uploads each volume to a 3D texture per render call. There is no cached upload system.)
+- [x] Raycasting DVR with transfer function (`volume_render_system`). (`render_dvr_gpu` runs the same DVR on the GPU and matches the CPU reference within about one level per channel. The ECS system is not done; it is a function.)
+- [ ] Transfer function UI/editing. (Editing API only: `add_control_point` and `remove_control_point` keep colour points sorted, and `Curve` has `insert` and `remove`. There is no interactive editor.)
 - [x] Window/level adjustment (`window_level`).
 - [x] Multi-slice views (axial, coronal, sagittal) (`render_slice`, `Axis`).
 - [x] Clipping planes (`ClipPlane` in the CPU raycaster).
@@ -126,7 +126,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 
 ## [ ] Phase 7: Export System (`tpt-nova-viz-export`)
 - [x] `ExportJob`, `ExportFormat`, `ExportStatus`, `ExportSettings`.
-- [ ] Framebuffer/render-pass capture (`export_capture_system`). (Not implemented as a system. `tpt-nova-viz-render` already reads pixels back from the GPU, so the capture can use it. Images still come from CPU renderers.)
+- [ ] Framebuffer/render-pass capture (`export_capture_system`). (Partial: `export_gpu_frame` renders a `Scene` on the GPU through `tpt-nova-viz-render` and writes PNG or JPEG, tested on the RTX 3050. It is a function, not an ECS system, and there is no live-window capture.)
 - [x] PNG and JPEG export (via `image`).
 - [x] High-resolution tiled capture (`ExportSettings` tile size; tile-based rendering).
 - [x] Background export that does not block the caller (`spawn_export`).
@@ -144,7 +144,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Driver hot-swap integration test (`tests/hot_swap.rs`, real `DriverRegistry`).
 - [x] Unit tests for each crate.
 - [x] Golden-file tests for parsers (PTS, OBJ/MTL, glTF, STL, STEP tessellated cube, LAS builder).
-- [ ] Benchmarks (point cloud throughput, measurement accuracy). (Point cloud throughput (`benches/throughput.rs`) and isosurface throughput (`benches/isosurface.rs`) are dependency-free `harness = false` targets. No measurement-accuracy benchmark yet. Timings are not recorded in the repo.)
+- [x] Benchmarks (point cloud throughput, measurement accuracy). (Timings are recorded in `docs/benchmarks.md`. Measurement accuracy is checked by `crates/tpt-nova-viz-measure/tests/accuracy.rs` against analytic values, which found and fixed an origin-cancellation bug in mesh volume and polygon area far from the origin.) (Point cloud throughput (`benches/throughput.rs`) and isosurface throughput (`benches/isosurface.rs`) are dependency-free `harness = false` targets. No measurement-accuracy benchmark yet. Timings are not recorded in the repo.)
 - [x] CI matrix: Linux, Windows, macOS; `fmt`, `clippy`, `test`, `deny`, `docs`. (Written in `.github/workflows/ci.yml`. It has not run on GitHub yet, so the first remote run is still to be checked.)
 - [x] API docs (`cargo doc` clean with `-D warnings`), per-crate READMEs, examples (`examples/pipeline.rs`).
 
