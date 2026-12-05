@@ -4,7 +4,7 @@ Visualization domain extension for [tpt-nova](#upstream-dependencies), by **TPT 
 
 Where `tpt-nova-games` prioritizes real-time interactivity and `tpt-nova-sim` prioritizes determinism, `tpt-nova-viz` prioritizes **precision, scale, and professional-grade data representation** for engineering, architecture, scientific research and industrial data analysis.
 
-> Status: Draft v0.1 — CPU-side subsystems implemented and tested; GPU rendering, STEP/IFC, E57/LAZ, and the interactive UI are not yet. See [TODO.md](TODO.md) for the item-by-item status and [spec.txt](spec.txt) for the design spec.
+> Status: Draft v0.1 — CPU-side subsystems implemented and tested, including mesh-level STEP and IFC. GPU rendering is headless only (points, lines and flat-shaded triangles in `tpt-nova-viz-render`). PBR, volume raycasting, B-rep geometry and the interactive UI are not yet implemented. See [TODO.md](TODO.md) for the item-by-item status and [spec.txt](spec.txt) for the design spec.
 
 ## Crates
 
@@ -13,12 +13,13 @@ Where `tpt-nova-games` prioritizes real-time interactivity and `tpt-nova-sim` pr
 | `tpt-nova-viz` | Root facade crate; feature flags per subsystem |
 | `tpt-nova-viz-core` | Shared f64 bounds, frustum, colour, image, view and error types |
 | `tpt-nova-viz-pointcloud` | Massive point cloud rendering with LOD streaming (LAS/LAZ/PTS/XYZ/E57) |
-| `tpt-nova-viz-cad` | CAD parsing (OBJ, glTF/GLB, STL), assembly tools, picking, exploded view, sections (STEP/IFC later) |
+| `tpt-nova-viz-cad` | CAD parsing (OBJ, glTF/GLB, STL, mesh-level STEP and IFC), assembly tools, picking, exploded view, sections, CPU software renderer |
 | `tpt-nova-viz-measure` | Distance, angle, area, volume measurement |
 | `tpt-nova-viz-annotate` | 3D text, arrows, callouts, layers |
 | `tpt-nova-viz-volume` | Volume loaders (DICOM, NRRD, raw), transfer functions, CPU DVR raycasting |
 | `tpt-nova-viz-camera` | Precision camera controls and projections |
 | `tpt-nova-viz-export` | PNG/JPEG, tiled background export, PDF, OBJ/STL/glTF, MP4 via ffmpeg |
+| `tpt-nova-viz-render` | Headless wgpu renderer: points, lines and flat-shaded triangles to an offscreen image with readback |
 
 Every crate in the workspace must be named `tpt-nova-viz-*` (except the root facade).
 

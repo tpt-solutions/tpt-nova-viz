@@ -6,8 +6,9 @@
 //! controls and export. Each subsystem is a feature-gated crate re-exported here.
 //!
 //! [`install_resources`] and [`install_systems`] register the CPU-side systems with a
-//! `tpt-nova-ecs` world and schedule. Drivers are registered with `tpt-nova-drivers`
-//! (see the `measurement_calc` hot-swap in the tests).
+//! `tpt-nova-ecs` world and schedule. [`install_drivers`] registers and activates the default
+//! `tpt-nova-drivers` drivers for the enabled subsystems; the hot-swap tests swap versions
+//! through the same registry.
 
 #[cfg(feature = "annotate")]
 pub use tpt_nova_viz_annotate as annotate;
@@ -25,6 +26,8 @@ pub use tpt_nova_viz_pointcloud as pointcloud;
 #[cfg(feature = "volume")]
 pub use tpt_nova_viz_volume as volume;
 
+use std::sync::Arc;
+use tpt_nova_drivers::{DriverError, DriverRegistry, DriverVersion, RegistryError};
 use tpt_nova_ecs::{Schedule, World};
 
 /// Stage names, in execution order.
@@ -112,9 +115,104 @@ pub fn install_systems(schedule: &mut Schedule) {
     schedule.add_system_to(stages::EXPORT, tpt_nova_viz_export::export_progress_system);
 }
 
+/// Failure while installing the default drivers.
+#[derive(Debug)]
+pub enum InstallError {
+    /// A driver could not be constructed (for example, an invalid id).
+    Driver(DriverError),
+    /// The registry refused the driver (duplicate registration or unknown version).
+    Registry(RegistryError),
+}
+
+impl std::fmt::Display for InstallError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            InstallError::Driver(e) => write!(f, "driver construction failed: {e}"),
+            InstallError::Registry(e) => write!(f, "driver registry refused: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for InstallError {}
+
+impl From<DriverError> for InstallError {
+    fn from(e: DriverError) -> Self {
+        InstallError::Driver(e)
+    }
+}
+
+impl From<RegistryError> for InstallError {
+    fn from(e: RegistryError) -> Self {
+        InstallError::Registry(e)
+    }
+}
+
+/// Registers and activates the default driver for each enabled subsystem, at version 1.0.0:
+///
+/// - `measurement_calc` (Euclidean distance) for `Measurement`
+/// - `pointcloud_lod` for `PointCloud`
+/// - `viz_camera_control` for `VizCamera`
+///
+/// Each driver is activated as soon as it is registered, so the registry is usable at once.
+pub fn install_drivers(registry: &DriverRegistry) -> Result<(), InstallError> {
+    #[cfg(feature = "measure")]
+    {
+        use tpt_nova_viz_measure::{EuclideanDistance, Measurement, MeasurementCalcDriver};
+        let v = DriverVersion::new(1, 0, 0);
+        let driver =
+            MeasurementCalcDriver::new("measurement_calc", v, Box::new(EuclideanDistance))?;
+        registry.register(Arc::new(driver))?;
+        registry.activate(tpt_nova_ecs::ComponentTypeId::of::<Measurement>(), v)?;
+    }
+    #[cfg(feature = "pointcloud")]
+    {
+        use tpt_nova_viz_pointcloud::{PointCloud, PointCloudLodDriver};
+        let v = DriverVersion::new(1, 0, 0);
+        let driver = PointCloudLodDriver::new("pointcloud_lod", v)?;
+        registry.register(Arc::new(driver))?;
+        registry.activate(tpt_nova_ecs::ComponentTypeId::of::<PointCloud>(), v)?;
+    }
+    #[cfg(feature = "camera")]
+    {
+        use tpt_nova_viz_camera::{CameraControlDriver, VizCamera};
+        let v = DriverVersion::new(1, 0, 0);
+        let driver = CameraControlDriver::new("viz_camera_control", v)?;
+        registry.register(Arc::new(driver))?;
+        registry.activate(tpt_nova_ecs::ComponentTypeId::of::<VizCamera>(), v)?;
+    }
+    let _ = registry;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_drivers_register_and_activate() {
+        let registry = DriverRegistry::new();
+        install_drivers(&registry).unwrap();
+        #[cfg(feature = "measure")]
+        assert!(registry
+            .active(tpt_nova_ecs::ComponentTypeId::of::<
+                tpt_nova_viz_measure::Measurement,
+            >())
+            .is_some());
+        #[cfg(feature = "pointcloud")]
+        assert!(registry
+            .active(tpt_nova_ecs::ComponentTypeId::of::<
+                tpt_nova_viz_pointcloud::PointCloud,
+            >())
+            .is_some());
+        #[cfg(feature = "camera")]
+        assert!(registry
+            .active(tpt_nova_ecs::ComponentTypeId::of::<
+                tpt_nova_viz_camera::VizCamera,
+            >())
+            .is_some());
+        // Installing twice is rejected rather than silently replacing a driver.
+        assert!(install_drivers(&registry).is_err());
+    }
 
     #[test]
     fn schedule_runs_with_all_resources_installed() {

@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Disk-backed chunk storage for out-of-core point clouds.
+//!
+//! Each tree node's points are written to one file, `chunk-<id as 16 hex digits>.tptc`, so a
+//! dataset that does not fit in memory can be preprocessed once and read back node by node.
+//!
+//! File layout (little endian): magic `TPTC`, `u32` version (1), `u64` point count, then per
+//! point: three `f64` position components, `u16` intensity, `u8` classification, three `u8` RGB.
+use crate::octree::OctreeNode;
+use crate::{ChunkId, Point};
+use std::fs;
+use std::path::{Path, PathBuf};
+use tpt_nova_viz_core::{DVec3, VizError, VizResult};
+
+const MAGIC: &[u8; 4] = b"TPTC";
+const VERSION: u32 = 1;
+const HEADER_LEN: usize = 4 + 4 + 8;
+const POINT_LEN: usize = 3 * 8 + 2 + 1 + 3;
+
+/// Directory of chunk files, one per tree node.
+#[derive(Debug, Clone)]
+pub struct ChunkStore {
+    dir: PathBuf,
+}
+
+impl ChunkStore {
+    /// Opens (creating if needed) a chunk directory.
+    pub fn open(dir: impl Into<PathBuf>) -> VizResult<Self> {
+        let dir = dir.into();
+        fs::create_dir_all(&dir)?;
+        Ok(Self { dir })
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    fn path(&self, id: ChunkId) -> PathBuf {
+        self.dir.join(format!("chunk-{:016x}.tptc", id.0))
+    }
+
+    pub fn contains(&self, id: ChunkId) -> bool {
+        self.path(id).is_file()
+    }
+
+    /// Writes `points` as chunk `id`, replacing any previous contents.
+    pub fn write(&self, id: ChunkId, points: &[Point]) -> VizResult<()> {
+        let mut buf = Vec::with_capacity(HEADER_LEN + points.len() * POINT_LEN);
+        buf.extend_from_slice(MAGIC);
+        buf.extend_from_slice(&VERSION.to_le_bytes());
+        buf.extend_from_slice(&(points.len() as u64).to_le_bytes());
+        for p in points {
+            buf.extend_from_slice(&p.position.x.to_le_bytes());
+            buf.extend_from_slice(&p.position.y.to_le_bytes());
+            buf.extend_from_slice(&p.position.z.to_le_bytes());
+            buf.extend_from_slice(&p.intensity.to_le_bytes());
+            buf.push(p.classification);
+            buf.extend_from_slice(&p.rgb);
+        }
+        fs::write(self.path(id), buf)?;
+        Ok(())
+    }
+
+    /// Reads chunk `id` back. Fails on missing files, bad headers, or truncated data.
+    pub fn read(&self, id: ChunkId) -> VizResult<Vec<Point>> {
+        let bytes = fs::read(self.path(id))?;
+        if bytes.len() < HEADER_LEN || &bytes[0..4] != MAGIC {
+            return Err(VizError::Format(format!(
+                "chunk {:x} has a bad header",
+                id.0
+            )));
+        }
+        let version = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        if version != VERSION {
+            return Err(VizError::Unsupported(format!("chunk version {version}")));
+        }
+        let mut count_bytes = [0u8; 8];
+        count_bytes.copy_from_slice(&bytes[8..16]);
+        let count = u64::from_le_bytes(count_bytes) as usize;
+        let expected = count
+            .checked_mul(POINT_LEN)
+            .and_then(|n| n.checked_add(HEADER_LEN))
+            .ok_or_else(|| VizError::Format("chunk point count overflows".into()))?;
+        if bytes.len() != expected {
+            return Err(VizError::Format(format!(
+                "chunk {:x} holds {} bytes, expected {expected}",
+                id.0,
+                bytes.len()
+            )));
+        }
+        let f64_at = |at: usize| {
+            let mut b = [0u8; 8];
+            b.copy_from_slice(&bytes[at..at + 8]);
+            f64::from_le_bytes(b)
+        };
+        Ok((0..count)
+            .map(|i| {
+                let at = HEADER_LEN + i * POINT_LEN;
+                Point {
+                    position: DVec3::new(f64_at(at), f64_at(at + 8), f64_at(at + 16)),
+                    intensity: u16::from_le_bytes([bytes[at + 24], bytes[at + 25]]),
+                    classification: bytes[at + 26],
+                    rgb: [bytes[at + 27], bytes[at + 28], bytes[at + 29]],
+                }
+            })
+            .collect())
+    }
+
+    /// Deletes chunk `id`. Returns whether a file was removed.
+    pub fn remove(&self, id: ChunkId) -> VizResult<bool> {
+        match fs::remove_file(self.path(id)) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// Writes every node of a tree as its own chunk, keyed by the node's id.
+    /// Returns the number of chunks written.
+    pub fn write_nodes(&self, nodes: &[OctreeNode], points: &[Point]) -> VizResult<usize> {
+        for node in nodes {
+            self.write(node.id, &points[node.range.clone()])?;
+        }
+        Ok(nodes.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{KdTree, Octree};
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("tpt-nova-viz-chunks-{name}"));
+        let _ = fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn sample(n: usize) -> Vec<Point> {
+        (0..n)
+            .map(|i| Point {
+                position: DVec3::new(i as f64 * 0.5, -(i as f64), 1e6 + i as f64),
+                intensity: (i * 3) as u16,
+                classification: (i % 7) as u8,
+                rgb: [i as u8, 2, 3],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn round_trip_preserves_every_field() {
+        let store = ChunkStore::open(temp_dir("round-trip")).unwrap();
+        let pts = sample(257);
+        store.write(ChunkId(9), &pts).unwrap();
+        assert!(store.contains(ChunkId(9)));
+        assert_eq!(store.read(ChunkId(9)).unwrap(), pts);
+    }
+
+    #[test]
+    fn octree_nodes_round_trip_through_the_store() {
+        let store = ChunkStore::open(temp_dir("octree")).unwrap();
+        let tree = Octree::build(sample(300), 32, 8).unwrap();
+        let written = store.write_nodes(tree.nodes(), tree.points()).unwrap();
+        assert_eq!(written, tree.nodes().len());
+        for (i, node) in tree.nodes().iter().enumerate() {
+            assert_eq!(store.read(node.id).unwrap(), tree.node_points(i));
+        }
+    }
+
+    #[test]
+    fn kd_nodes_round_trip_through_the_store() {
+        let store = ChunkStore::open(temp_dir("kdtree")).unwrap();
+        let tree = KdTree::build(sample(100), 8).unwrap();
+        store.write_nodes(tree.nodes(), tree.points()).unwrap();
+        let root = tree.nodes()[0].id;
+        assert_eq!(store.read(root).unwrap().len(), 100);
+    }
+
+    #[test]
+    fn remove_reports_whether_a_chunk_existed() {
+        let store = ChunkStore::open(temp_dir("remove")).unwrap();
+        store.write(ChunkId(1), &sample(2)).unwrap();
+        assert!(store.remove(ChunkId(1)).unwrap());
+        assert!(!store.remove(ChunkId(1)).unwrap());
+        assert!(store.read(ChunkId(1)).is_err());
+    }
+
+    #[test]
+    fn corrupt_and_truncated_chunks_are_rejected() {
+        let store = ChunkStore::open(temp_dir("corrupt")).unwrap();
+        store.write(ChunkId(5), &sample(4)).unwrap();
+        let path = store.path(ChunkId(5));
+
+        let mut bytes = fs::read(&path).unwrap();
+        bytes[0] = b'X';
+        fs::write(&path, &bytes).unwrap();
+        assert!(matches!(store.read(ChunkId(5)), Err(VizError::Format(_))));
+
+        store.write(ChunkId(5), &sample(4)).unwrap();
+        let bytes = fs::read(&path).unwrap();
+        fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
+        assert!(matches!(store.read(ChunkId(5)), Err(VizError::Format(_))));
+    }
+}

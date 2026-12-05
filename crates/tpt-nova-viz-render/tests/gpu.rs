@@ -1,0 +1,189 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! GPU tests. Each one skips (and says so on stderr) when no adapter is available.
+use tpt_nova_viz_core::{DMat4, DVec3, ViewParams};
+use tpt_nova_viz_render::{GpuRenderer, Scene, SceneLine, ScenePoint, SceneTriangle};
+
+const BG: [u8; 4] = [10, 20, 30, 255];
+
+fn renderer() -> Option<GpuRenderer> {
+    match GpuRenderer::new() {
+        Ok(r) => {
+            eprintln!("GPU adapter: {}", r.adapter_name());
+            Some(r)
+        }
+        Err(e) => {
+            eprintln!("skipping GPU test: {e}");
+            None
+        }
+    }
+}
+
+/// A perspective camera at `eye` looking at `target`, with GL-style projection like the
+/// camera crate uses.
+fn camera(eye: DVec3, target: DVec3) -> ViewParams {
+    let view = DMat4::look_at_rh(eye, target, DVec3::Y);
+    let proj = DMat4::perspective_rh_gl(1.0, 1.0, 0.1, 100.0);
+    ViewParams {
+        eye,
+        view_proj: proj * view,
+        fov_y: 1.0,
+        viewport_height_px: 64.0,
+    }
+}
+
+fn scene(background: [u8; 4]) -> Scene {
+    Scene {
+        background,
+        ..Default::default()
+    }
+}
+
+fn count_not(img: &tpt_nova_viz_core::RgbaImage, colour: [u8; 4]) -> Vec<[u8; 4]> {
+    img.pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .copied()
+        .filter(|p| *p != colour)
+        .collect()
+}
+
+#[test]
+fn empty_scene_is_the_background() {
+    let Some(mut r) = renderer() else { return };
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let img = r.render(&scene(BG), &cam, 32, 32).unwrap();
+    assert_eq!((img.width, img.height), (32, 32));
+    assert_eq!(img.pixels.len(), 32 * 32 * 4);
+    assert!(count_not(&img, BG).is_empty());
+}
+
+#[test]
+fn point_is_drawn_in_its_exact_colour() {
+    let Some(mut r) = renderer() else { return };
+    let mut s = scene(BG);
+    s.points.push(ScenePoint {
+        position: DVec3::ZERO,
+        color: [255, 0, 0, 255],
+    });
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let img = r.render(&s, &cam, 64, 64).unwrap();
+    let drawn = count_not(&img, BG);
+    assert!(!drawn.is_empty(), "the point is visible");
+    assert!(
+        drawn.iter().all(|p| *p == [255, 0, 0, 255]),
+        "unlit points keep their colour"
+    );
+}
+
+#[test]
+fn line_covers_its_row_with_no_stray_pixels() {
+    let Some(mut r) = renderer() else { return };
+    let mut s = scene(BG);
+    s.lines.push(SceneLine {
+        a: DVec3::new(-1.0, 0.0, 0.0),
+        b: DVec3::new(1.0, 0.0, 0.0),
+        color: [0, 255, 0, 255],
+    });
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let img = r.render(&s, &cam, 64, 64).unwrap();
+    let drawn = count_not(&img, BG);
+    assert!(
+        drawn.len() >= 20,
+        "a line across the frame covers many pixels: {}",
+        drawn.len()
+    );
+    assert!(drawn.iter().all(|p| *p == [0, 255, 0, 255]));
+}
+
+#[test]
+fn flat_triangle_is_lit_by_the_fixed_light() {
+    let Some(mut r) = renderer() else { return };
+    let colour = [200u8, 100, 50, 255];
+    let mut s = scene(BG);
+    s.triangles.push(SceneTriangle {
+        corners: [
+            DVec3::new(-2.0, -2.0, 0.0),
+            DVec3::new(2.0, -2.0, 0.0),
+            DVec3::new(0.0, 2.0, 0.0),
+        ],
+        color: colour,
+    });
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let img = r.render(&s, &cam, 64, 64).unwrap();
+    let centre = img.get(32, 40);
+    assert_ne!(centre, BG, "the triangle covers the centre");
+    // Normal is +Z (counter-clockwise seen from the camera). The shader's light is
+    // normalize(0.3, 0.5, 1.0), so the shade is 0.25 + 0.75 * |n . l|.
+    let l = DVec3::new(0.3, 0.5, 1.0).normalize();
+    let shade = 0.25 + 0.75 * l.z;
+    for c in 0..3 {
+        let expected = (f64::from(colour[c]) * shade).round();
+        assert!(
+            (f64::from(centre[c]) - expected).abs() <= 2.0,
+            "channel {c}: got {}, expected about {expected}",
+            centre[c]
+        );
+    }
+    assert_eq!(centre[3], 255);
+}
+
+#[test]
+fn nearer_triangle_wins_the_depth_test() {
+    let Some(mut r) = renderer() else { return };
+    let quad = |z: f64, colour: [u8; 4]| SceneTriangle {
+        corners: [
+            DVec3::new(-2.0, -2.0, z),
+            DVec3::new(2.0, -2.0, z),
+            DVec3::new(0.0, 2.0, z),
+        ],
+        color: colour,
+    };
+    let mut s = scene(BG);
+    // Blue is behind (z = -1); red is in front (z = 1). Both cover the centre.
+    s.triangles.push(quad(-1.0, [0, 0, 255, 255]));
+    s.triangles.push(quad(1.0, [255, 0, 0, 255]));
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let img = r.render(&s, &cam, 64, 64).unwrap();
+    let centre = img.get(32, 40);
+    assert!(
+        centre[0] > centre[2] + 100,
+        "red (near) hides blue (far): {centre:?}"
+    );
+}
+
+#[test]
+fn large_offsets_keep_relative_positions() {
+    let Some(mut r) = renderer() else { return };
+    // The eye and a point 1,000 km from the origin, half a metre apart.
+    let far = 1.0e6;
+    let eye = DVec3::new(far, 0.0, 5.0);
+    let target = DVec3::new(far, 0.0, 0.0);
+    let mut s = scene(BG);
+    s.points.push(ScenePoint {
+        position: DVec3::new(far + 0.5, 0.0, 0.0),
+        color: [255, 0, 0, 255],
+    });
+    let img = r.render(&s, &camera(eye, target), 64, 64).unwrap();
+    assert!(
+        !count_not(&img, BG).is_empty(),
+        "a point half a metre from the eye is visible at 1,000 km"
+    );
+}
+
+#[test]
+fn size_changes_rebuild_the_target() {
+    let Some(mut r) = renderer() else { return };
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let a = r.render(&scene(BG), &cam, 16, 8).unwrap();
+    assert_eq!((a.width, a.height, a.pixels.len()), (16, 8, 16 * 8 * 4));
+    let b = r.render(&scene(BG), &cam, 40, 24).unwrap();
+    assert_eq!((b.width, b.height, b.pixels.len()), (40, 24, 40 * 24 * 4));
+}
+
+#[test]
+fn zero_size_is_rejected() {
+    let Some(mut r) = renderer() else { return };
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    assert!(r.render(&scene(BG), &cam, 0, 8).is_err());
+}

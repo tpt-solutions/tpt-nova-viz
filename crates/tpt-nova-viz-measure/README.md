@@ -1,116 +1,39 @@
 # tpt-nova-viz-measure
 
-Precision measurement tools for [tpt-nova-viz](../../README.md): distance, angle, area, volume, radius and diameter, computed in `f64`.
+Precision measurement tools for [tpt-nova-viz](../../README.md). All calculations run in `f64`.
 
-## Status
+## What it measures
 
-Calculations, unit conversion, placement state, snapping, history and the ECS update path are implemented and unit-tested. Drawing measurements (lines, arcs, labels) is not implemented, so the crate reports values but does not render them.
+- **Distance**, Euclidean, or approximate geodesic over a surface (`MeasurementCalcDriver` swaps between them).
+- **Angles**: three-point and between two lines.
+- **Area** of a polygon and **volume** of a closed triangle mesh.
+- **Radius** and **diameter** of the circle through three points.
 
-## Features
+Input points must be in metres. Convert model units with `CadUnits::convert` first. `MeasurementUnit` converts between metric and imperial units and checks that the unit matches the kind of measurement.
 
-**Measurement kinds**
+## Interaction
 
-| Kind | Points needed | Function |
-|---|---|---|
-| Distance | 2 | Euclidean, or approximate geodesic via `DistanceStrategy` |
-| Angle | 3 (or 2 lines) | `angle_three_point`, `angle_between_lines` |
-| Area | polygon (open-ended) | `polygon_area` |
-| Volume | closed mesh | `triangle_mesh_volume` |
-| Radius | 3 (circle through them) | `circle_radius` |
-| Diameter | 3 | Derived from radius |
+- `MeasurementTool` places points, finishes or cancels a measurement.
+- `snap_to_surface` snaps a point to the nearest triangle of a surface.
+- `measurement_input_system` takes a resolved world point. Mapping a mouse or touch to a world point is up to the host.
+- `MeasurementHistory` records measurements and exports them to JSON.
 
-**Numerics**
+## Overlay
 
-- All calculations run in `f64`.
-- Angles are returned in **radians**, in the range `0..=π`.
-- `MeasurementUnit` covers millimetres, centimetres, metres, kilometres, inches and feet, plus degrees and radians for angles. `convert` returns `MeasureError` for mismatched dimensions.
-- Input points must already be in metres. Convert model units first with `CadUnits::convert` from `tpt-nova-viz-cad`.
-
-**Interaction**
-
-- `MeasurementTool` collects points one at a time with `place`, `finish`, and `cancel`.
-- `snap_to_surface` moves a point to the nearest triangle within a radius, using `closest_point_on_triangle`.
-
-**History and output**
-
-- `MeasurementHistory` stores entries and exports them with `export_json`.
-- `format_value` and `Measurement::formatted` produce display strings at a given precision.
-
-**ECS**
-
-- Components: `Measurement`, `MeasurementTool`.
-- Systems: `measurement_update_system` recalculates values, and `measurement_input_system` routes placement input.
-- `MeasurementCalcDriver` selects the distance strategy at runtime (Euclidean or geodesic).
+`render_measurement` draws each visible measurement as lines between its defining points into an RGBA image: distance, radius and diameter as an open polyline, angles as two legs, and area as a closed outline. Volumes draw nothing. Arcs and text labels are not drawn.
 
 ## Not yet implemented
 
-- `measurement_render_system` and `measurement_render_driver` (arrows, dashed lines, labels).
-- Arc rendering for angle and radius measurements.
+- Arcs for angles and radii, and text labels.
+- The `measurement_render_driver` as a registered driver.
 
 Tracked in [TODO.md](../../TODO.md) under Phase 3.
-
-## Installation
-
-Not yet published to crates.io:
-
-```toml
-[dependencies]
-tpt-nova-viz-measure = { git = "https://github.com/tpt-solutions/tpt-nova-viz" }
-tpt-nova-viz-core = { git = "https://github.com/tpt-solutions/tpt-nova-viz" }
-```
-
-## Usage
-
-```rust
-use tpt_nova_viz_core::DVec3;
-use tpt_nova_viz_measure::{
-    angle_three_point, polygon_area, Measurement, MeasurementKind, MeasurementUnit,
-};
-
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // Right angle at the origin, in radians.
-    let angle = angle_three_point(DVec3::X, DVec3::ZERO, DVec3::Y)?;
-    println!("angle: {angle:.4} rad");
-
-    // Area of a closed polygon in the XY plane.
-    let area = polygon_area(&[
-        DVec3::ZERO,
-        DVec3::X,
-        DVec3::new(1.0, 1.0, 0.0),
-        DVec3::Y,
-    ])?;
-    println!("area: {area} m²");
-
-    // A stored measurement that can be recalculated when points move.
-    let mut distance = Measurement::new(
-        MeasurementKind::Distance,
-        MeasurementUnit::Meters,
-        vec![DVec3::ZERO, DVec3::new(3.0, 4.0, 0.0)],
-    );
-    distance.recalculate()?;
-    println!("{}", distance.formatted(2));
-    Ok(())
-}
-```
-
-## Key types
-
-| Type | Role |
-|---|---|
-| `Measurement` | A stored measurement: kind, unit, points, value |
-| `MeasurementKind`, `MeasurementUnit` | What is measured and how it is displayed |
-| `MeasurementTool` | Point-by-point placement state |
-| `DistanceStrategy`, `EuclideanDistance`, `GeodesicDistance` | Distance algorithms |
-| `MeasurementHistory`, `HistoryEntry` | Recorded results and JSON export |
-| `MeasureError` | Error type for invalid input and conversions |
 
 ## Testing
 
 ```sh
 cargo test -p tpt-nova-viz-measure
 ```
-
-Unit tests cover the calculation functions, unit conversion, the tool state machine, snapping, history export, and the ECS update path. The crate's `tests/` directory is currently empty.
 
 ## Part of tpt-nova-viz
 

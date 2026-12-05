@@ -13,3 +13,7 @@ categories = ["graphics", "science"]
 [dependencies]
 tpt-nova-viz-core.workspace = true
 tpt-nova-ecs.workspace = true
+
+[[bench]]
+name = "isosurface"
+harness = false

@@ -5,14 +5,18 @@
 //! units with `CadUnits::convert` first). Implemented: distance (Euclidean and approximate
 //! geodesic), 3-point and 2-line angles, polygon area, closed-mesh volume, radius and
 //! diameter from three points, unit conversion, snap-to-surface, point placement, history
-//! with JSON export, and the `measurement_calc_driver` hot-swap. Rendering of measurements is not implemented.
+//! with JSON export, the `measurement_calc_driver` hot-swap, and a CPU line overlay
+//! (`render_measurement`). Arcs and text labels are not drawn yet.
 
 mod calc;
 mod components;
 mod driver;
 mod history;
+mod render;
 mod snap;
 mod systems;
+
+pub use render::render_measurement;
 
 pub use calc::{
     angle_between_lines, angle_three_point, circle_radius, closest_point_on_triangle, polygon_area,

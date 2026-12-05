@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Format dispatch, background parsing, and the `cad_parse_system`.
-use crate::{parse_gltf, parse_obj, parse_stl, CadModel, CadParts, CadSource};
+use crate::{
+    parse_gltf, parse_ifc, parse_obj, parse_step, parse_stl, CadModel, CadParts, CadSource,
+};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::Mutex;
@@ -19,6 +21,8 @@ pub trait CadParser: Send + Sync {
 struct ObjParser;
 struct StlParser;
 struct GltfParser;
+struct StepParser;
+struct IfcParser;
 
 fn base_dir(path: &Path) -> Option<&Path> {
     path.parent()
@@ -61,6 +65,30 @@ impl CadParser for GltfParser {
     }
 }
 
+impl CadParser for StepParser {
+    fn name(&self) -> &'static str {
+        "step"
+    }
+    fn extensions(&self) -> &'static [&'static str] {
+        &["step", "stp"]
+    }
+    fn parse_file(&self, path: &Path) -> VizResult<CadParts> {
+        parse_step(&std::fs::read(path)?)
+    }
+}
+
+impl CadParser for IfcParser {
+    fn name(&self) -> &'static str {
+        "ifc"
+    }
+    fn extensions(&self) -> &'static [&'static str] {
+        &["ifc"]
+    }
+    fn parse_file(&self, path: &Path) -> VizResult<CadParts> {
+        parse_ifc(&std::fs::read(path)?)
+    }
+}
+
 /// Parser table. Registering a parser for an existing name replaces it.
 pub struct CadParserRegistry {
     parsers: Vec<Box<dyn CadParser>>,
@@ -73,6 +101,8 @@ impl Default for CadParserRegistry {
                 Box::new(ObjParser),
                 Box::new(StlParser),
                 Box::new(GltfParser),
+                Box::new(StepParser),
+                Box::new(IfcParser),
             ],
         }
     }
@@ -102,16 +132,8 @@ impl CadParserRegistry {
             "obj" => CadSource::Obj { path: path.into() },
             "gltf" | "glb" => CadSource::Gltf { path: path.into() },
             "stl" => CadSource::Stl { path: path.into() },
-            "ifc" => {
-                return Err(VizError::Unsupported(
-                    "IFC parsing is not implemented".into(),
-                ))
-            }
-            "step" | "stp" => {
-                return Err(VizError::Unsupported(
-                    "STEP parsing is not implemented".into(),
-                ))
-            }
+            "ifc" => CadSource::Ifc { path: path.into() },
+            "step" | "stp" => CadSource::Step { path: path.into() },
             other => return Err(VizError::Unsupported(format!("no parser for .{other}"))),
         };
         let parser = self
@@ -211,13 +233,14 @@ mod tests {
     #[test]
     fn unknown_and_unimplemented_formats() {
         let reg = CadParserRegistry::default();
+        // STEP is routed to its parser: a missing file is an I/O error, not "unsupported".
         assert!(matches!(
-            reg.load(Path::new("a.step")),
-            Err(VizError::Unsupported(_))
+            reg.load(Path::new("definitely-missing.step")),
+            Err(VizError::Io(_))
         ));
         assert!(matches!(
-            reg.load(Path::new("a.ifc")),
-            Err(VizError::Unsupported(_))
+            reg.load(Path::new("definitely-missing.ifc")),
+            Err(VizError::Io(_))
         ));
         assert!(matches!(
             reg.load(Path::new("a.xyz")),

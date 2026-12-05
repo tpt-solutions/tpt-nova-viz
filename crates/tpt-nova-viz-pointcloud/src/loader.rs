@@ -3,7 +3,9 @@
 //! collects them. The bulk and streaming strategies are the two hot-swappable
 //! loader drivers chosen by dataset size.
 use crate::{Point, PointCloudFormat};
-use std::io::{BufRead, Read};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Cursor};
+use std::path::Path;
 use tpt_nova_viz_core::{DVec3, VizError, VizResult};
 
 /// Format-specific parser. Implementations must be stateless so they can be swapped.
@@ -23,20 +25,33 @@ pub trait PointLoader: Send + Sync {
 /// Returns the loader for `format`, or `Unsupported` for formats not yet implemented.
 pub fn loader_for(format: PointCloudFormat) -> VizResult<Box<dyn PointLoader>> {
     match format {
-        PointCloudFormat::Las => Ok(Box::new(LasLoader)),
+        PointCloudFormat::Las | PointCloudFormat::Laz => Ok(Box::new(LasLoader)),
         PointCloudFormat::Pts => Ok(Box::new(AsciiLoader {
             format: PointCloudFormat::Pts,
         })),
         PointCloudFormat::Xyz => Ok(Box::new(AsciiLoader {
             format: PointCloudFormat::Xyz,
         })),
-        PointCloudFormat::Laz => Err(VizError::Unsupported(
-            "LAZ (LASzip-compressed LAS) decoding is not implemented".into(),
-        )),
         PointCloudFormat::E57 => Err(VizError::Unsupported(
-            "E57 parsing is not implemented".into(),
+            "E57 needs random access to the file; use load_file".into(),
         )),
     }
+}
+
+/// Loads a point cloud from a file, choosing the reader from the extension.
+///
+/// LAS and LAZ share one reader (the header says whether records are compressed). E57 is read
+/// through the `e57` crate, which needs the whole file, so it is loaded in one pass.
+pub fn load_file(path: &Path) -> VizResult<Vec<Point>> {
+    let format = PointCloudFormat::from_path(path).ok_or_else(|| {
+        VizError::InvalidArgument(format!("unknown point cloud extension: {}", path.display()))
+    })?;
+    if format == PointCloudFormat::E57 {
+        return crate::e57_reader::load_e57(path);
+    }
+    let loader = loader_for(format)?;
+    let mut input = BufReader::new(File::open(path)?);
+    load_points(loader.as_ref(), &mut input, LoadStrategy::Bulk)
 }
 
 /// Loader strategy: read everything at once, or in bounded batches.
@@ -88,6 +103,8 @@ pub struct LasHeader {
     pub point_count: u64,
     pub scale: DVec3,
     pub offset: DVec3,
+    /// True when point records are LASzip-compressed (LAZ).
+    pub compressed: bool,
 }
 
 const LAS_MIN_HEADER: usize = 227;
@@ -125,11 +142,12 @@ pub fn parse_las_header(b: &[u8]) -> VizResult<LasHeader> {
         )));
     }
     let raw_format = b[104];
-    if raw_format & 0x80 != 0 || raw_format & 0x40 != 0 {
+    if raw_format & 0x40 != 0 {
         return Err(VizError::Unsupported(
-            "LAZ/compressed LAS point records".into(),
+            "LAS point formats with the 0x40 flag (format 6 and up)".into(),
         ));
     }
+    let compressed = raw_format & 0x80 != 0;
     let point_format = raw_format & 0x3F;
     let min_len = match point_format {
         0 => 20,
@@ -164,6 +182,7 @@ pub fn parse_las_header(b: &[u8]) -> VizResult<LasHeader> {
         point_count,
         scale,
         offset,
+        compressed,
     })
 }
 
@@ -196,7 +215,67 @@ fn decode_las_record(h: &LasHeader, r: &[u8]) -> Point {
     }
 }
 
-/// LAS 1.2/1.4 reader for uncompressed point formats 0–3.
+/// Finds the LASzip VLR in the VLR block and builds the decoder description from it.
+fn laszip_vlr(header: &[u8], block: &[u8]) -> VizResult<laz::LazVlr> {
+    let count = le_u32(header, 100) as usize;
+    let mut at = 0usize;
+    for _ in 0..count {
+        if at + 54 > block.len() {
+            break;
+        }
+        let user = &block[at + 2..at + 18];
+        let user_end = user.iter().position(|&b| b == 0).unwrap_or(user.len());
+        let record_id = le_u16(block, at + 18);
+        let len = le_u16(block, at + 20) as usize;
+        let start = at + 54;
+        if start + len > block.len() {
+            return Err(VizError::Format("VLR runs past the header block".into()));
+        }
+        if &user[..user_end] == laz::LazVlr::USER_ID.as_bytes()
+            && record_id == laz::LazVlr::RECORD_ID
+        {
+            return laz::LazVlr::from_buffer(&block[start..start + len])
+                .map_err(|e| VizError::Format(format!("LASzip VLR: {e}")));
+        }
+        at = start + len;
+    }
+    Err(VizError::Format(
+        "compressed LAS file has no LASzip VLR".into(),
+    ))
+}
+
+/// Pulls records batch by batch from `fill` and hands decoded points to `sink`.
+fn drain_records(
+    h: &LasHeader,
+    per_batch: usize,
+    fill: &mut dyn FnMut(&mut [u8]) -> VizResult<()>,
+    sink: &mut dyn FnMut(&[Point]),
+) -> VizResult<u64> {
+    let rec_len = h.record_len as usize;
+    let mut buf = vec![0u8; rec_len * per_batch];
+    let mut points = Vec::with_capacity(per_batch);
+    let mut remaining = h.point_count;
+    let mut read_total = 0u64;
+    while remaining > 0 {
+        let n = remaining.min(per_batch as u64) as usize;
+        fill(&mut buf[..n * rec_len])?;
+        points.clear();
+        points.extend(
+            buf[..n * rec_len]
+                .chunks_exact(rec_len)
+                .map(|r| decode_las_record(h, r)),
+        );
+        sink(&points);
+        remaining -= n as u64;
+        read_total += n as u64;
+    }
+    Ok(read_total)
+}
+
+/// LAS 1.2/1.4 reader for point formats 0–3, uncompressed or LASzip-compressed (LAZ).
+///
+/// LAZ data is decoded with the `laz` crate. Its decoder needs to seek to the chunk table,
+/// so the compressed point data is buffered in memory. Uncompressed data streams.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LasLoader;
 
@@ -219,40 +298,55 @@ impl PointLoader for LasLoader {
                 "header size {header_size} too small"
             )));
         }
-        // Read the rest of the header, then skip VLRs up to the point data.
+        // Read the rest of the header, then the VLR block up to the point data.
         let mut full = head;
         full.resize(header_size, 0);
         input.read_exact(&mut full[LAS_MIN_HEADER..header_size])?;
         let h = parse_las_header(&full)?;
-        let skip = (h.offset_to_points as usize)
+        let vlr_len = (h.offset_to_points as usize)
             .checked_sub(header_size)
             .ok_or_else(|| {
                 VizError::Format("offset to point data precedes end of header".into())
             })?;
-        std::io::copy(&mut input.take(skip as u64), &mut std::io::sink())?;
+        let mut vlr_block = vec![0u8; vlr_len];
+        input
+            .read_exact(&mut vlr_block)
+            .map_err(|e| VizError::Format(format!("truncated VLR block: {e}")))?;
 
-        let rec_len = h.record_len as usize;
         let per_batch = batch.clamp(1, 1 << 20);
-        let mut buf = vec![0u8; rec_len * per_batch];
-        let mut remaining = h.point_count;
-        let mut read_total = 0u64;
-        let mut points = Vec::with_capacity(per_batch);
-        while remaining > 0 {
-            let n = remaining.min(per_batch as u64) as usize;
-            input
-                .read_exact(&mut buf[..n * rec_len])
-                .map_err(|e| VizError::Format(format!("truncated point data: {e}")))?;
-            points.clear();
-            points.extend(
-                buf[..n * rec_len]
-                    .chunks_exact(rec_len)
-                    .map(|r| decode_las_record(&h, r)),
-            );
-            sink(&points);
-            remaining -= n as u64;
-            read_total += n as u64;
+        if h.compressed {
+            let vlr = laszip_vlr(&full, &vlr_block)?;
+            // LASzip stores its chunk table at an absolute file offset, so the decoder gets the
+            // whole file (header and VLRs included), positioned at the first point record.
+            let mut file = full;
+            file.extend_from_slice(&vlr_block);
+            input.read_to_end(&mut file)?;
+            let mut source = Cursor::new(file);
+            source.set_position(h.offset_to_points as u64);
+            let mut decoder = laz::LasZipDecompressor::new(source, vlr)
+                .map_err(|e| VizError::Format(format!("LASzip decoder: {e}")))?;
+            drain_records(
+                &h,
+                per_batch,
+                &mut |out| {
+                    decoder
+                        .decompress_many(out)
+                        .map_err(|e| VizError::Format(format!("LASzip decode: {e}")))
+                },
+                sink,
+            )
+        } else {
+            drain_records(
+                &h,
+                per_batch,
+                &mut |out| {
+                    input
+                        .read_exact(out)
+                        .map_err(|e| VizError::Format(format!("truncated point data: {e}")))
+                },
+                sink,
+            )
         }
-        Ok(read_total)
     }
 }
 
@@ -414,9 +508,6 @@ mod tests {
             loader_for(PointCloudFormat::E57),
             Err(VizError::Unsupported(_))
         ));
-        assert!(matches!(
-            loader_for(PointCloudFormat::Laz),
-            Err(VizError::Unsupported(_))
-        ));
+        assert!(loader_for(PointCloudFormat::Laz).is_ok());
     }
 }

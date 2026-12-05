@@ -1,0 +1,37 @@
+# tpt-nova-viz-render
+
+Headless GPU rendering for [tpt-nova-viz](../../README.md), built on wgpu 30.
+
+## What it draws
+
+- **Points** as single pixels (`ScenePoint`).
+- **Lines** as one-pixel segments (`SceneLine`). No anti-aliasing and no dashes.
+- **Triangles** with flat shading and two-sided Lambert lighting (`SceneTriangle`).
+
+`GpuRenderer::render` draws a `Scene` through a `ViewParams` into an `RgbaImage` and reads it back. Positions are rebased to the eye in `f64` before the cast to `f32`. The projection's GL depth range is remapped to wgpu's 0..1.
+
+## Testing
+
+```sh
+cargo test -p tpt-nova-viz-render
+```
+
+The tests need a GPU adapter. Without one each test prints a notice to stderr and returns early, so it passes without checking anything. Run with `-- --nocapture` to see which adapter was used.
+
+## Not yet implemented
+
+- Point sprites and point size.
+- Anti-aliased or dashed lines (the CPU overlays draw dashes).
+- Volume raycasting and depth-tested annotation text.
+
+## Part of tpt-nova-viz
+
+See the [workspace overview](../../README.md) or the [facade crate](../tpt-nova-viz/README.md) for the full crate list.
+
+## Contributing
+
+Contributions are accepted as issues only; see [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](../../LICENSE-APACHE) or [MIT license](../../LICENSE-MIT) at your option.

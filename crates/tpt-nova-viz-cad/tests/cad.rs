@@ -252,3 +252,29 @@ fn material_models_are_selectable_and_colour_output_is_valid() {
         );
     }
 }
+
+#[test]
+fn step_tessellated_cube_golden() {
+    let model = load_cad(&fixture("cube_tessellated.stp")).unwrap();
+    assert!(matches!(model.source, CadSource::Step { .. }));
+    assert_eq!(model.triangle_count(), 12);
+    assert_eq!(model.metadata.units, CadUnits::Millimeters);
+    assert_eq!(model.metadata.author.as_deref(), Some("TPT Test"));
+    assert_eq!(model.nodes[0].name, "cube");
+    // Geometry stays in file units (millimetres); the 1000 mm cube spans 1000 units.
+    assert!((model.bounds.size() - DVec3::splat(1000.0)).length() < 1e-6);
+    // Outward winding: the enclosed volume is positive and equals 1000^3 mm^3.
+    let vol: f64 = model
+        .meshes
+        .iter()
+        .flat_map(|m| {
+            m.indices.as_chunks::<3>().0.iter().map(move |t| {
+                let a = m.vertices[t[0] as usize].as_dvec3();
+                let b = m.vertices[t[1] as usize].as_dvec3();
+                let c = m.vertices[t[2] as usize].as_dvec3();
+                a.dot(b.cross(c)) / 6.0
+            })
+        })
+        .sum();
+    assert!((vol - 1.0e9).abs() < 1.0, "volume {vol}");
+}

@@ -153,43 +153,53 @@ impl Octree {
 
     /// Frustum-culled, screen-error-driven selection of nodes to draw.
     pub fn select(&self, view: &ViewParams, settings: LodSettings) -> Vec<LodSelection> {
-        let mut out = Vec::new();
-        if let Some(root) = self.root() {
-            let frustum = view.frustum();
-            self.select_rec(root, view, &frustum, settings, &mut out);
-        }
-        out
+        select_nodes(&self.nodes, self.root(), view, settings)
     }
+}
 
-    fn select_rec(
-        &self,
-        idx: usize,
-        view: &ViewParams,
-        frustum: &tpt_nova_viz_core::Frustum,
-        settings: LodSettings,
-        out: &mut Vec<LodSelection>,
-    ) {
-        let node = &self.nodes[idx];
-        if !frustum.intersects_aabb(&node.bounds) {
-            return;
-        }
-        let dist = distance_to_box(view.eye, &node.bounds);
-        let err = if dist <= 0.0 {
-            f64::INFINITY
-        } else {
-            node.bounds.diagonal() * view.pixels_per_unit(dist)
-        };
-        if node.is_leaf() || err <= settings.max_screen_error_px {
-            out.push(LodSelection {
-                node: idx,
-                screen_error_px: err,
-                detail_weight: detail_weight(err, settings.max_screen_error_px),
-            });
-            return;
-        }
-        for &child in &node.children {
-            self.select_rec(child, view, frustum, settings, out);
-        }
+/// Screen-error LOD selection over any hierarchy of [`OctreeNode`]s (octree or k-d tree).
+pub(crate) fn select_nodes(
+    nodes: &[OctreeNode],
+    root: Option<usize>,
+    view: &ViewParams,
+    settings: LodSettings,
+) -> Vec<LodSelection> {
+    let mut out = Vec::new();
+    if let Some(root) = root {
+        let frustum = view.frustum();
+        select_rec(nodes, root, view, &frustum, settings, &mut out);
+    }
+    out
+}
+
+fn select_rec(
+    nodes: &[OctreeNode],
+    idx: usize,
+    view: &ViewParams,
+    frustum: &tpt_nova_viz_core::Frustum,
+    settings: LodSettings,
+    out: &mut Vec<LodSelection>,
+) {
+    let node = &nodes[idx];
+    if !frustum.intersects_aabb(&node.bounds) {
+        return;
+    }
+    let dist = distance_to_box(view.eye, &node.bounds);
+    let err = if dist <= 0.0 {
+        f64::INFINITY
+    } else {
+        node.bounds.diagonal() * view.pixels_per_unit(dist)
+    };
+    if node.is_leaf() || err <= settings.max_screen_error_px {
+        out.push(LodSelection {
+            node: idx,
+            screen_error_px: err,
+            detail_weight: detail_weight(err, settings.max_screen_error_px),
+        });
+        return;
+    }
+    for &child in &node.children {
+        select_rec(nodes, child, view, frustum, settings, out);
     }
 }
 

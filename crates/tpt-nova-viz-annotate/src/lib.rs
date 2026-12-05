@@ -4,13 +4,15 @@
 //! Implemented: the components, create/edit/delete with lock enforcement, layer
 //! visibility and locking, billboard orientation, markup geometry (arrows, callouts,
 //! polylines, cloud outlines), text wrapping (`annotation_layout_driver`), and JSON/XML
-//! export. Drawing annotations (text atlas, depth test) is not implemented.
+//! export, and a CPU line overlay (`render_annotation`). Text drawing (glyph atlas, depth
+//! test) is not implemented.
 
 mod components;
 mod export;
 mod geometry;
 mod layout;
 mod ops;
+mod render;
 
 pub use components::{
     Annotation, AnnotationId, AnnotationKind, AnnotationLayer, AnnotationStyle, LineStyle,
@@ -25,3 +27,4 @@ pub use ops::{
     delete_annotation, edit_annotation, layer_entity, set_annotation_locked, AnnotationCommand,
     AnnotationIds, AnnotationState,
 };
+pub use render::{annotation_segments, render_annotation};

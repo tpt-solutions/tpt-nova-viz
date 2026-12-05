@@ -2,14 +2,17 @@
 //! Volumetric data for tpt-nova-viz: raw, NRRD and DICOM loaders, transfer functions,
 //! window/level, multi-slice extraction, clipping, and a CPU reference DVR raycaster.
 //!
-//! The raycaster is the reference implementation; there is no GPU 3D-texture path,
-//! no marching-cubes isosurface, and no interactive transfer-function editor yet.
+//! The raycaster is the reference implementation; there is no GPU 3D-texture path and no
+//! interactive transfer-function editor yet. Isosurfaces are extracted by marching tetrahedra
+//! rather than marching cubes.
 
 mod components;
 mod dicom;
+mod isosurface;
 mod loader;
 mod nrrd;
 mod render;
+mod rle;
 mod transfer;
 mod volume;
 
@@ -17,6 +20,7 @@ pub use components::{
     TransferControlPoint, TransferFunction, VolumeData, VolumeDataSource, VolumeFormat,
 };
 pub use dicom::{load_dicom_slices, DicomInfo};
+pub use isosurface::{extract_isosurface, IsoMesh};
 pub use loader::{load_raw, load_volume, parse_raw_format, source_for_path};
 pub use nrrd::{load_nrrd, parse_nrrd};
 pub use render::{

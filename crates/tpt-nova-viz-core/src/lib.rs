@@ -10,6 +10,7 @@ mod color;
 mod error;
 mod frustum;
 mod image;
+mod raster;
 mod view;
 
 pub use aabb::Aabb;
@@ -20,4 +21,5 @@ pub use glam::{
     DMat3, DMat4, DQuat, DVec2, DVec3, DVec4, Mat3, Mat4, Quat, UVec3, Vec2, Vec3, Vec4,
 };
 pub use image::RgbaImage;
+pub use raster::{draw_line, draw_world_polyline, project_to_pixels, Dash};
 pub use view::{rebase, widen, FrameTime, ViewParams};

@@ -24,3 +24,6 @@ Thumbs.db
 *.dcm
 *.nrrd
 *.mp4
+
+# Small public reference files used by the loader tests (licences in the fixtures README)
+!crates/tpt-nova-viz-pointcloud/tests/fixtures/*

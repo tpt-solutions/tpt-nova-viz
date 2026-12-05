@@ -13,3 +13,4 @@ categories = ["graphics", "mathematics"]
 [dependencies]
 tpt-nova-viz-core.workspace = true
 tpt-nova-ecs.workspace = true
+tpt-nova-drivers.workspace = true

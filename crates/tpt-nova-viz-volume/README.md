@@ -6,7 +6,7 @@ Typical sources are medical CT and MRI scans, industrial CT, and gridded scienti
 
 ## Status
 
-**In active development.** The loaders, transfer functions, slicing, clipping and CPU raycaster are written, but at the time of writing the crate does not compile, so none of it is verified by tests. Treat this README as the intended scope until the crate builds again.
+**In active development.** The crate builds, and its 24 unit tests cover the loaders, transfer functions, slicing, clipping, the CPU raycaster and isosurface extraction. The CPU paths are verified by tests; the GPU path is not started.
 
 ## Features
 
@@ -14,7 +14,7 @@ Typical sources are medical CT and MRI scans, industrial CT, and gridded scienti
 
 - **Raw**: `load_raw(bytes, dims, spacing, ...)` takes explicit dimensions and voxel spacing. `parse_raw_format` reads the scalar type. Raw files carry no header, so dimensions must be supplied.
 - **NRRD**: `load_nrrd` and `parse_nrrd`, for raw and ASCII encodings with inline data.
-- **DICOM**: `load_dicom_slices` reads a stack of slices into one volume and returns `DicomInfo`. Scope is uncompressed grayscale with implicit or explicit VR.
+- **DICOM**: `load_dicom_slices` reads a stack of slices into one volume and returns `DicomInfo`. Scope is grayscale with implicit or explicit VR, uncompressed or RLE-compressed (`1.2.840.10008.1.2.5`, decoded by `rle::decode_frame`).
 - **Dispatch**: `load_volume` loads a `VolumeDataSource`, and `source_for_path` infers the source from a file path. A raw source cannot be loaded through `load_volume` alone, because it needs dimensions. Call `load_raw` directly.
 - `VolumeData`, `VolumeFormat` and `VolumeDataSource` describe a volume and where it came from.
 
@@ -33,6 +33,10 @@ Typical sources are medical CT and MRI scans, industrial CT, and gridded scienti
 - `render_dvr` is a CPU direct volume renderer. It casts rays from a `RayCamera` (eye, target, up and field of view) through the volume, accumulating colour and opacity along each ray. `RenderOptions` sets the quality parameters.
 - `render_dvr_region` renders a sub-region, so a large image can be produced tile by tile.
 
+**Isosurfaces**
+
+- `extract_isosurface(volume, iso)` returns an `IsoMesh` (vertices and triangle indices) for the boundary where `value >= iso` is inside. It uses marching tetrahedra (six tetrahedra per voxel), not marching cubes, so it needs no lookup tables. The mesh is closed and outward-facing, and `IsoMesh` can report its triangle count, vertex normals and signed volume.
+
 **Procedural**
 
 - `VolumeGenerator` is a trait for volumes computed in code, such as analytic test data.
@@ -40,9 +44,9 @@ Typical sources are medical CT and MRI scans, industrial CT, and gridded scienti
 ## Not yet implemented
 
 - A GPU 3D-texture upload path and GPU raycasting.
-- Marching-cubes isosurface extraction.
+- Marching cubes. Isosurfaces use marching tetrahedra instead (see above).
 - An interactive transfer-function editor.
-- Compressed DICOM transfer syntaxes.
+- Compressed DICOM transfer syntaxes other than RLE (JPEG, JPEG 2000 and the rest). These return `Unsupported`.
 
 Tracked in [TODO.md](../../TODO.md) under Phase 5.
 

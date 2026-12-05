@@ -2,7 +2,7 @@
 //! Minimal DICOM reader for uncompressed grayscale images: implicit and explicit VR,
 //! little endian. Each file contributes one or more frames; files are stacked in order.
 //! Encapsulated (compressed) pixel data is reported as unsupported.
-use crate::Volume;
+use crate::{rle, Volume};
 use tpt_nova_viz_core::{DVec3, VizError, VizResult};
 
 /// Header facts taken from the first slice.
@@ -20,6 +20,7 @@ pub struct DicomInfo {
 
 const TS_IMPLICIT_LE: &str = "1.2.840.10008.1.2";
 const TS_EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
+const TS_RLE: &str = "1.2.840.10008.1.2.5";
 
 /// `(tag, explicit VR, value length, header size)`.
 type Header = ((u16, u16), Option<[u8; 2]>, usize, usize);
@@ -28,6 +29,8 @@ type Header = ((u16, u16), Option<[u8; 2]>, usize, usize);
 struct Element {
     tag: (u16, u16),
     value: Vec<u8>,
+    /// Encapsulated (compressed) pixel data: one entry per fragment, basic offset table excluded.
+    fragments: Vec<Vec<u8>>,
 }
 
 fn u16_at(b: &[u8], at: usize) -> u16 {
@@ -104,7 +107,18 @@ impl<'a> Reader<'a> {
             }
             let body = pos + header;
             if len == 0xFFFF_FFFF {
-                // Undefined length: a sequence or encapsulated item; skip to its delimiter.
+                if tag == (0x7FE0, 0x0010) {
+                    // Encapsulated pixel data: keep the fragments for the codec.
+                    let (fragments, next) = self.fragments(body, end)?;
+                    out.push(Element {
+                        tag,
+                        value: Vec::new(),
+                        fragments,
+                    });
+                    pos = next;
+                    continue;
+                }
+                // Undefined length: a sequence; skip to its delimiter.
                 let next = self.skip_undefined(body, end)?;
                 pos = next;
                 continue;
@@ -118,10 +132,42 @@ impl<'a> Reader<'a> {
             out.push(Element {
                 tag,
                 value: self.b[body..stop].to_vec(),
+                fragments: Vec::new(),
             });
             pos = stop;
         }
         Ok(pos)
+    }
+
+    /// Reads encapsulated pixel data items from `body` up to the sequence delimiter.
+    /// The first item is the basic offset table and is skipped.
+    fn fragments(&self, body: usize, end: usize) -> VizResult<(Vec<Vec<u8>>, usize)> {
+        let mut pos = body;
+        let mut fragments = Vec::new();
+        let mut first = true;
+        while pos + 8 <= end {
+            let (tag, _, len, header) = self.read_header(pos)?;
+            if tag == (0xFFFE, 0xE0DD) {
+                return Ok((fragments, pos + header));
+            }
+            if tag != (0xFFFE, 0xE000) || len == 0xFFFF_FFFF {
+                return Err(VizError::Format("malformed encapsulated pixel data".into()));
+            }
+            let start = pos + header;
+            let stop = start
+                .checked_add(len)
+                .filter(|&s| s <= end)
+                .ok_or_else(|| VizError::Format("pixel fragment overruns the data".into()))?;
+            if first {
+                first = false;
+            } else {
+                fragments.push(self.b[start..stop].to_vec());
+            }
+            pos = stop;
+        }
+        Err(VizError::Format(
+            "encapsulated pixel data without delimiter".into(),
+        ))
     }
 
     fn skip_undefined(&self, body: usize, end: usize) -> VizResult<usize> {
@@ -200,12 +246,29 @@ pub fn load_dicom_slices(files: &[Vec<u8>]) -> VizResult<(Volume, DicomInfo)> {
         let intercept = find(&els, (0x0028, 0x1052))
             .and_then(ds_value)
             .unwrap_or(0.0);
-        let pixels = find(&els, (0x7FE0, 0x0010))
-            .ok_or_else(|| VizError::Format("missing PixelData".into()))?;
         let width = match bits {
             8 => 1,
             16 => 2,
             other => return Err(VizError::Unsupported(format!("{other}-bit DICOM pixels"))),
+        };
+        let pixel_element = els
+            .iter()
+            .find(|e| e.tag == (0x7FE0, 0x0010))
+            .ok_or_else(|| VizError::Format("missing PixelData".into()))?;
+        let decoded;
+        let pixels: &[u8] = if ts == TS_RLE {
+            let mut buf = Vec::new();
+            for frag in &pixel_element.fragments {
+                buf.extend(rle::decode_frame(frag, rows, cols, bits)?);
+            }
+            decoded = buf;
+            &decoded
+        } else if !pixel_element.fragments.is_empty() {
+            return Err(VizError::Unsupported(format!(
+                "compressed DICOM transfer syntax {ts}"
+            )));
+        } else {
+            &pixel_element.value
         };
         let per_frame = rows * cols;
         if pixels.len() < per_frame * frames * width {
@@ -290,6 +353,7 @@ fn parse_file(b: &[u8]) -> VizResult<(Vec<Element>, String)> {
         meta.push(Element {
             tag,
             value: b[body..stop].to_vec(),
+            fragments: Vec::new(),
         });
         pos = stop;
     }
@@ -302,7 +366,7 @@ fn parse_file(b: &[u8]) -> VizResult<(Vec<Element>, String)> {
         .unwrap_or_else(|| TS_EXPLICIT_LE.to_string());
     let explicit = match ts.as_str() {
         TS_IMPLICIT_LE => false,
-        TS_EXPLICIT_LE => true,
+        TS_EXPLICIT_LE | TS_RLE => true,
         other => {
             return Err(VizError::Unsupported(format!(
                 "DICOM transfer syntax {other}"
@@ -396,6 +460,63 @@ mod tests {
             load_dicom_slices(&[file]),
             Err(VizError::Unsupported(_))
         ));
+    }
+
+    /// Builds an explicit-VR little-endian RLE-compressed 2×2 slice with the given pixels.
+    fn rle_slice(pixels: [u16; 4]) -> Vec<u8> {
+        // 16-bit: MSB segment then LSB segment, each PackBits-literal (one run of 4 bytes).
+        let msb: Vec<u8> = pixels.iter().map(|p| (p >> 8) as u8).collect();
+        let lsb: Vec<u8> = pixels.iter().map(|p| *p as u8).collect();
+        let pack = |s: &[u8]| {
+            let mut v = vec![(s.len() - 1) as u8];
+            v.extend_from_slice(s);
+            v
+        };
+        let segs = [pack(&msb), pack(&lsb)];
+        let mut frame = vec![0u8; 64];
+        frame[0..4].copy_from_slice(&2u32.to_le_bytes());
+        frame[4..8].copy_from_slice(&64u32.to_le_bytes());
+        frame[8..12].copy_from_slice(&((64 + segs[0].len()) as u32).to_le_bytes());
+        for s in &segs {
+            frame.extend_from_slice(s);
+        }
+        if frame.len() % 2 == 1 {
+            frame.push(0);
+        }
+
+        let mut file = vec![0u8; 128];
+        file.extend_from_slice(b"DICM");
+        let uid = b"1.2.840.10008.1.2.5\0";
+        file.extend_from_slice(&0x0002u16.to_le_bytes());
+        file.extend_from_slice(&0x0010u16.to_le_bytes());
+        file.extend_from_slice(b"UI");
+        file.extend_from_slice(&(uid.len() as u16).to_le_bytes());
+        file.extend_from_slice(uid);
+        file.extend(el_explicit_us((0x0028, 0x0010), 2));
+        file.extend(el_explicit_us((0x0028, 0x0011), 2));
+        file.extend(el_explicit_us((0x0028, 0x0100), 16));
+        // Encapsulated pixel data: undefined length, empty basic offset table, one fragment.
+        file.extend_from_slice(&0x7FE0u16.to_le_bytes());
+        file.extend_from_slice(&0x0010u16.to_le_bytes());
+        file.extend_from_slice(b"OB\0\0");
+        file.extend_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
+        file.extend_from_slice(&[0xFE, 0xFF, 0x00, 0xE0]);
+        file.extend_from_slice(&0u32.to_le_bytes());
+        file.extend_from_slice(&[0xFE, 0xFF, 0x00, 0xE0]);
+        file.extend_from_slice(&(frame.len() as u32).to_le_bytes());
+        file.extend_from_slice(&frame);
+        file.extend_from_slice(&[0xFE, 0xFF, 0xDD, 0xE0]);
+        file.extend_from_slice(&0u32.to_le_bytes());
+        file
+    }
+
+    #[test]
+    fn rle_compressed_slice_decodes_to_pixels() {
+        let (vol, info) = load_dicom_slices(&[rle_slice([0, 1000, 2000, 3000])]).unwrap();
+        assert_eq!(info.transfer_syntax, TS_RLE);
+        assert_eq!(vol.dims, [2, 2, 1]);
+        // No rescale tags, so the stored values pass through unchanged.
+        assert_eq!(vol.data, vec![0.0, 1000.0, 2000.0, 3000.0]);
     }
 
     #[test]

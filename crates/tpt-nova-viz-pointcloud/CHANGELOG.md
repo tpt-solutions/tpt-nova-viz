@@ -22,6 +22,4 @@ All notable changes to `tpt-nova-viz-pointcloud` are documented here. The format
 - Distance-based point size attenuation (`attenuate_point_size`).
 
 ### Not yet included
-- LAZ and E57 loaders. Both formats are named in `PointCloudFormat` but return
-  `Unsupported`.
 - GPU point-sprite rendering, occlusion culling and asynchronous disk streaming.

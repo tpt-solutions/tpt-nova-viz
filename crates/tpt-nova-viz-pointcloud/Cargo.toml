@@ -13,3 +13,10 @@ categories = ["graphics", "science::geo"]
 [dependencies]
 tpt-nova-viz-core.workspace = true
 tpt-nova-ecs.workspace = true
+tpt-nova-drivers.workspace = true
+laz.workspace = true
+e57.workspace = true
+
+[[bench]]
+name = "throughput"
+harness = false

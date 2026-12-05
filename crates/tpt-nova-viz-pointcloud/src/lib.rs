@@ -2,24 +2,34 @@
 //! Point cloud loading, octree level-of-detail and streaming for tpt-nova-viz.
 //!
 //! Supported on the CPU side today: LAS 1.2/1.4 (point formats 0–3, uncompressed),
-//! PTS and XYZ text files, a generated grid source, octree chunking, screen-space
-//! error LOD selection with frustum culling, colour mapping, and the
-//! `pointcloud_*` systems. LAZ, E57 and GPU point-sprite rendering are not implemented.
+//! PTS and XYZ text files, a generated grid source, octree and k-d tree chunking,
+//! screen-error LOD selection with frustum culling, a disk-backed chunk store for
+//! node-by-node reads, colour mapping, the `pointcloud_*` systems, LAZ (LASzip-compressed
+//! LAS, via the `laz` crate) and E57 (via the `e57` crate, path-based through [`load_file`]).
+//! GPU point-sprite rendering is not implemented. The chunk store is not yet driven by the
+//! streaming system, which still works from the in-memory tree.
 
+mod chunk_store;
 mod color;
 mod components;
+mod driver;
+mod e57_reader;
 mod generator;
+mod kdtree;
 mod loader;
 mod octree;
 mod point;
 mod stream;
 
+pub use chunk_store::ChunkStore;
 pub use color::{attenuate_point_size, map_colors};
 pub use components::{ColorMode, PointCloud, PointCloudSource};
+pub use driver::PointCloudLodDriver;
 pub use generator::{GridGenerator, PointGenerator};
+pub use kdtree::KdTree;
 pub use loader::{
-    load_points, loader_for, parse_las_header, select_strategy, AsciiLoader, LasHeader, LasLoader,
-    LoadStrategy, PointLoader,
+    load_file, load_points, loader_for, parse_las_header, select_strategy, AsciiLoader, LasHeader,
+    LasLoader, LoadStrategy, PointLoader,
 };
 pub use octree::{LodSelection, LodSettings, Octree, OctreeNode};
 pub use point::{ChunkId, Point, PointCloudFormat};

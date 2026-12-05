@@ -89,13 +89,10 @@ fn las_format0_has_no_colour_and_1_4_header_uses_u64_count() {
 }
 
 #[test]
-fn las_rejects_compressed_and_unknown_formats() {
+fn las_header_reports_compressed_flag_and_rejects_unknown_formats() {
     let mut bytes = build_las(3, false, &[]);
-    bytes[104] = 0x83; // LAZ-compressed flag set
-    assert!(matches!(
-        parse_las_header(&bytes),
-        Err(tpt_nova_viz_core::VizError::Unsupported(_))
-    ));
+    bytes[104] = 0x83; // LAZ-compressed flag set on point format 3
+    assert!(parse_las_header(&bytes).unwrap().compressed);
     let mut bytes = build_las(0, false, &[]);
     bytes[104] = 7;
     assert!(matches!(
@@ -287,4 +284,126 @@ fn streaming_systems_respect_budget_and_update_components() {
         after <= 2_000.max(needed_far),
         "after={after} needed_far={needed_far}"
     );
+}
+
+/// Packs the raw records of `pts` (format 3) into a LASzip stream and wraps it in a LAZ file
+/// with a LASzip VLR, so the same points can be read compressed and uncompressed.
+type LasPoint = (i32, i32, i32, u16, u8, [u16; 3]);
+
+fn build_laz(pts: &[LasPoint]) -> (Vec<u8>, Vec<u8>) {
+    let plain = build_las(3, false, pts);
+    let records = &plain[227..];
+    let vlr = laz::LazVlr::from_laz_items(
+        laz::LazItemRecordBuilder::default_for_point_format_id(3, 0).unwrap(),
+    );
+    let mut payload = Vec::new();
+    vlr.write_to(&mut payload).unwrap();
+    // LASzip records absolute file offsets (the chunk table), so the compressor writes after a
+    // prefix equal to the header and VLR block that will precede the stream in the file.
+    let base = 227 + 54 + payload.len();
+    let mut out = std::io::Cursor::new(vec![0u8; base]);
+    out.set_position(base as u64);
+    {
+        let mut compressor = laz::LasZipCompressor::new(&mut out, vlr.clone()).unwrap();
+        compressor.compress_many(records).unwrap();
+        compressor.done().unwrap();
+    }
+    let stream = &out.into_inner()[base..];
+
+    let mut file = plain[..227].to_vec();
+    file[104] = 0x83;
+    file[100..104].copy_from_slice(&1u32.to_le_bytes()); // one VLR
+    file[96..100].copy_from_slice(&(base as u32).to_le_bytes());
+    let mut vlr_header = vec![0u8; 54];
+    vlr_header[2..2 + laz::LazVlr::USER_ID.len()].copy_from_slice(laz::LazVlr::USER_ID.as_bytes());
+    vlr_header[18..20].copy_from_slice(&laz::LazVlr::RECORD_ID.to_le_bytes());
+    vlr_header[20..22].copy_from_slice(&(payload.len() as u16).to_le_bytes());
+    file.extend_from_slice(&vlr_header);
+    file.extend_from_slice(&payload);
+    file.extend_from_slice(stream);
+    (file, plain)
+}
+
+fn assert_same_points(a: &[Point], b: &[Point]) {
+    assert_eq!(a.len(), b.len());
+    for (p, q) in a.iter().zip(b) {
+        assert_eq!(p.position, q.position);
+        assert_eq!(p.intensity, q.intensity);
+        assert_eq!(p.classification, q.classification);
+        assert_eq!(p.rgb, q.rgb);
+    }
+}
+
+#[test]
+fn laz_round_trip_matches_uncompressed_points() {
+    let pts: Vec<LasPoint> = (0..300)
+        .map(|i| {
+            (
+                i * 37 - 5000,
+                i * 11 + 200,
+                (i * i) % 9000,
+                (i * 7) as u16,
+                (i % 8) as u8,
+                [(i * 257) as u16, (i * 129) as u16, 65535 - i as u16],
+            )
+        })
+        .collect();
+    let (laz_bytes, las_bytes) = build_laz(&pts);
+    assert!(parse_las_header(&laz_bytes).unwrap().compressed);
+    let compressed = load_points(
+        &LasLoader,
+        &mut Cursor::new(laz_bytes),
+        LoadStrategy::Streaming { batch_size: 64 },
+    )
+    .unwrap();
+    let plain = load_points(&LasLoader, &mut Cursor::new(las_bytes), LoadStrategy::Bulk).unwrap();
+    assert_eq!(compressed.len(), 300);
+    assert_same_points(&compressed, &plain);
+}
+
+#[test]
+fn laz_without_laszip_vlr_is_a_format_error() {
+    let (mut bytes, _) = build_laz(&[(1, 2, 3, 4, 0, [0, 0, 0])]);
+    bytes[100..104].copy_from_slice(&0u32.to_le_bytes()); // drop the VLR count
+    bytes[96..100].copy_from_slice(&227u32.to_le_bytes());
+    let err = load_points(&LasLoader, &mut Cursor::new(bytes), LoadStrategy::Bulk).unwrap_err();
+    assert!(matches!(err, tpt_nova_viz_core::VizError::Format(_)));
+}
+
+fn fixture(name: &str) -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+#[test]
+fn reference_laz_files_decode_to_the_uncompressed_reference() {
+    // The PDAL and liblas LAZ files store the same 1,065 points as the uncompressed reference.
+    let plain = load_file(&fixture("1.2-with-color.las")).unwrap();
+    assert_eq!(plain.len(), 1065);
+    for name in ["simple.laz", "liblas-generated.laz"] {
+        let laz = load_file(&fixture(name)).unwrap();
+        assert_eq!(laz.len(), 1065, "{name}");
+        assert!(laz.iter().all(|p| p.position.is_finite()), "{name}");
+    }
+    let a = load_file(&fixture("simple.laz")).unwrap();
+    let b = load_file(&fixture("liblas-generated.laz")).unwrap();
+    assert_same_points(&a, &b);
+}
+
+#[test]
+fn reference_e57_files_load_valid_points() {
+    let a4 = load_file(&fixture("A4.e57")).unwrap();
+    assert_eq!(a4.len(), 4);
+    let cube = load_file(&fixture("ColouredCubeFloat.e57")).unwrap();
+    assert_eq!(cube.len(), 7680);
+    assert!(cube.iter().all(|p| p.position.is_finite()));
+}
+
+#[test]
+fn e57_is_not_a_streaming_format() {
+    assert!(matches!(
+        loader_for(PointCloudFormat::E57),
+        Err(tpt_nova_viz_core::VizError::Unsupported(_))
+    ));
 }
