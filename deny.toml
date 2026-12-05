@@ -1,0 +1,40 @@
+# cargo-deny configuration: license, ban, advisory and source checks.
+# See https://embarkstudios.github.io/cargo-deny/
+# Policy: spec.txt section 7 (MIT-only crate license, no GPL/AGPL/LGPL/MPL/SSPL).
+# Apache-2.0 dependencies are allowed (deviation recorded in TODO.md).
+
+[graph]
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-pc-windows-msvc",
+    "aarch64-apple-darwin",
+]
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "Unicode-3.0",
+    "Unicode-DFS-2016",
+]
+confidence-threshold = 0.9
+
+[bans]
+multiple-versions = "warn"
+# Wildcard requirement comes from upstream tpt-nova-render, not this repo; warn until upstream pins it.
+wildcards = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# tpt-window is a git dependency of upstream tpt-nova (tpt-nova-render); it is owned by the same org.
+allow-git = ["https://github.com/tpt-solutions/tpt-window"]

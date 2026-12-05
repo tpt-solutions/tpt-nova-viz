@@ -1,0 +1,42 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/tpt-nova-viz",
+    "crates/tpt-nova-viz-core",
+    "crates/tpt-nova-viz-pointcloud",
+    "crates/tpt-nova-viz-cad",
+    "crates/tpt-nova-viz-measure",
+    "crates/tpt-nova-viz-annotate",
+    "crates/tpt-nova-viz-volume",
+    "crates/tpt-nova-viz-camera",
+    "crates/tpt-nova-viz-export",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+authors = ["TPT Solutions"]
+repository = "https://github.com/tpt-solutions/tpt-nova-viz"
+
+[workspace.dependencies]
+# Internal crates
+tpt-nova-viz-core = { path = "crates/tpt-nova-viz-core", version = "0.1.0" }
+tpt-nova-viz-pointcloud = { path = "crates/tpt-nova-viz-pointcloud", version = "0.1.0" }
+tpt-nova-viz-cad = { path = "crates/tpt-nova-viz-cad", version = "0.1.0" }
+tpt-nova-viz-measure = { path = "crates/tpt-nova-viz-measure", version = "0.1.0" }
+tpt-nova-viz-annotate = { path = "crates/tpt-nova-viz-annotate", version = "0.1.0" }
+tpt-nova-viz-volume = { path = "crates/tpt-nova-viz-volume", version = "0.1.0" }
+tpt-nova-viz-camera = { path = "crates/tpt-nova-viz-camera", version = "0.1.0" }
+tpt-nova-viz-export = { path = "crates/tpt-nova-viz-export", version = "0.1.0" }
+
+# Upstream tpt-nova (path siblings, see README.md)
+tpt-nova-ecs = { path = "../tpt-nova/crates/tpt-nova-ecs", version = ">=0.1.0,<0.2.0" }
+tpt-nova-drivers = { path = "../tpt-nova/crates/tpt-nova-drivers", version = ">=0.1.0,<0.2.0" }
+
+# Third-party (all MIT or Apache-2.0)
+glam = { version = "0.29", features = ["std", "serde"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+time = { version = "0.3", default-features = false, features = ["std", "parsing", "formatting"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }

@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/tpt-solutions/tpt-nova-viz/schemas/events.nova.json",
+  "title": "tpt-nova-viz events",
+  "description": "Placeholder event schema. No events are defined yet; add them with the systems that emit them.",
+  "type": "object",
+  "properties": {},
+  "additionalProperties": false
+}

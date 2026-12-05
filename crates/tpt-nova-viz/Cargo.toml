@@ -1,0 +1,36 @@
+[package]
+name = "tpt-nova-viz"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "tpt-nova-viz: visualization domain extension for tpt-nova (facade crate)"
+readme = "README.md"
+keywords = ["visualization", "engineering", "3d", "cad", "point-cloud"]
+categories = ["graphics", "science"]
+
+[features]
+default = ["pointcloud", "cad", "measure", "annotate", "volume", "camera", "export"]
+pointcloud = ["dep:tpt-nova-viz-pointcloud"]
+cad = ["dep:tpt-nova-viz-cad"]
+measure = ["dep:tpt-nova-viz-measure"]
+annotate = ["dep:tpt-nova-viz-annotate"]
+volume = ["dep:tpt-nova-viz-volume"]
+camera = ["dep:tpt-nova-viz-camera"]
+export = ["dep:tpt-nova-viz-export"]
+
+[dependencies]
+tpt-nova-viz-core.workspace = true
+tpt-nova-ecs.workspace = true
+tpt-nova-drivers.workspace = true
+tpt-nova-viz-pointcloud = { workspace = true, optional = true }
+tpt-nova-viz-cad = { workspace = true, optional = true }
+tpt-nova-viz-measure = { workspace = true, optional = true }
+tpt-nova-viz-annotate = { workspace = true, optional = true }
+tpt-nova-viz-volume = { workspace = true, optional = true }
+tpt-nova-viz-camera = { workspace = true, optional = true }
+tpt-nova-viz-export = { workspace = true, optional = true }
+
+[dev-dependencies]
+serde_json.workspace = true

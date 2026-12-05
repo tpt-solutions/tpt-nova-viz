@@ -1,0 +1,15 @@
+[package]
+name = "tpt-nova-viz-pointcloud"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Point cloud loading, octree LOD and streaming"
+readme = "README.md"
+keywords = ["point-cloud", "lidar", "octree", "level-of-detail", "las"]
+categories = ["graphics", "science::geo"]
+
+[dependencies]
+tpt-nova-viz-core.workspace = true
+tpt-nova-ecs.workspace = true

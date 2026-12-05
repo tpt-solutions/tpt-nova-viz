@@ -1,0 +1,153 @@
+name: CI
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  naming:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Reject crates not named tpt-nova-viz or tpt-nova-viz-*
+        run: |
+          status=0
+          for manifest in crates/*/Cargo.toml; do
+            name=$(grep -m1 -E '^name *= *"' "$manifest" | sed -E 's/^name *= *"([^"]+)".*/\1/')
+            if [ -z "$name" ]; then echo "No package name in $manifest"; status=1; continue; fi
+            case "$name" in
+              tpt-nova-viz|tpt-nova-viz-*) ;;
+              *) echo "Bad crate name in $manifest: $name"; status=1 ;;
+            esac
+          done
+          exit $status
+
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tpt-nova-viz
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-nova
+          path: tpt-nova
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-math
+          path: tpt-math
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-media
+          path: tpt-media
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - working-directory: tpt-nova-viz
+        run: cargo fmt --all --check
+
+  deny:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tpt-nova-viz
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-nova
+          path: tpt-nova
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-math
+          path: tpt-math
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-media
+          path: tpt-media
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check licenses sources bans advisories
+          manifest-path: tpt-nova-viz/Cargo.toml
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tpt-nova-viz
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-nova
+          path: tpt-nova
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-math
+          path: tpt-math
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-media
+          path: tpt-media
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - working-directory: tpt-nova-viz
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tpt-nova-viz
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-nova
+          path: tpt-nova
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-math
+          path: tpt-math
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-media
+          path: tpt-media
+      - uses: dtolnay/rust-toolchain@stable
+      - working-directory: tpt-nova-viz
+        run: cargo test --workspace
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: tpt-nova-viz
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-nova
+          path: tpt-nova
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-math
+          path: tpt-math
+      - uses: actions/checkout@v4
+        with:
+          repository: tpt-solutions/tpt-media
+          path: tpt-media
+      - uses: dtolnay/rust-toolchain@stable
+      - working-directory: tpt-nova-viz
+        env:
+          RUSTDOCFLAGS: "-D warnings"
+        run: cargo doc --workspace --no-deps

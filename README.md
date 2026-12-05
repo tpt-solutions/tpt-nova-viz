@@ -4,26 +4,29 @@ Visualization domain extension for [tpt-nova](#upstream-dependencies), by **TPT 
 
 Where `tpt-nova-games` prioritizes real-time interactivity and `tpt-nova-sim` prioritizes determinism, `tpt-nova-viz` prioritizes **precision, scale, and professional-grade data representation** for engineering, architecture, scientific research and industrial data analysis.
 
-> Status: Draft v0.1 — planning stage. See [TODO.md](TODO.md) for progress and [spec.txt](spec.txt) for the design spec.
+> Status: Draft v0.1 — CPU-side subsystems implemented and tested; GPU rendering, STEP/IFC, E57/LAZ, and the interactive UI are not yet. See [TODO.md](TODO.md) for the item-by-item status and [spec.txt](spec.txt) for the design spec.
 
-## Planned crates
+## Crates
 
 | Crate | Purpose |
 |---|---|
-| `tpt-nova-viz` | Root facade crate |
+| `tpt-nova-viz` | Root facade crate; feature flags per subsystem |
+| `tpt-nova-viz-core` | Shared f64 bounds, frustum, colour, image, view and error types |
 | `tpt-nova-viz-pointcloud` | Massive point cloud rendering with LOD streaming (LAS/LAZ/PTS/XYZ/E57) |
-| `tpt-nova-viz-cad` | CAD/BIM parsing and visualization (OBJ, glTF, STL in v0.1; STEP/IFC later) |
+| `tpt-nova-viz-cad` | CAD parsing (OBJ, glTF/GLB, STL), assembly tools, picking, exploded view, sections (STEP/IFC later) |
 | `tpt-nova-viz-measure` | Distance, angle, area, volume measurement |
 | `tpt-nova-viz-annotate` | 3D text, arrows, callouts, layers |
-| `tpt-nova-viz-volume` | Volumetric rendering (DICOM, NRRD, raw) |
-| `tpt-nova-viz-camera` | Sub-millimeter precision camera controls |
-| `tpt-nova-viz-export` | PNG/JPEG/PDF/MP4/glTF/OBJ/STL export |
+| `tpt-nova-viz-volume` | Volume loaders (DICOM, NRRD, raw), transfer functions, CPU DVR raycasting |
+| `tpt-nova-viz-camera` | Precision camera controls and projections |
+| `tpt-nova-viz-export` | PNG/JPEG, tiled background export, PDF, OBJ/STL/glTF, MP4 via ffmpeg |
 
 Every crate in the workspace must be named `tpt-nova-viz-*` (except the root facade).
 
+The math types come from `glam`, the same library `tpt-nova-ecs` uses. The workspace does not depend on `tpt-math` or `tpt-nova-render`.
+
 ## Upstream dependencies
 
-`tpt-nova` (core runtime), `tpt-math` and `tpt-media`. Sources are still to be resolved; see Phase 0 in [TODO.md](TODO.md).
+`tpt-nova` (core runtime), `tpt-math` and `tpt-media`. Sources: <https://github.com/tpt-solutions/tpt-nova>, <https://github.com/tpt-solutions/tpt-math>, <https://github.com/tpt-solutions/tpt-media>.
 
 ## License
 

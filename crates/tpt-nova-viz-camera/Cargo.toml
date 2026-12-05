@@ -1,0 +1,15 @@
+[package]
+name = "tpt-nova-viz-camera"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Precision camera controls"
+readme = "README.md"
+keywords = ["camera", "orbit-controls", "projection", "3d", "precision"]
+categories = ["graphics", "mathematics"]
+
+[dependencies]
+tpt-nova-viz-core.workspace = true
+tpt-nova-ecs.workspace = true

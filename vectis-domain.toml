@@ -1,0 +1,20 @@
+# Vectis domain manifest for tpt-nova-viz (spec.txt section 6).
+
+[domain]
+name = "viz"
+crate = "tpt-nova-viz"
+version = "0.1.0"
+
+[schemas]
+components = "schemas/components.nova.json"
+events = "schemas/events.nova.json"
+
+[drivers]
+directory = "drivers"
+
+[assets]
+importers = ["pointcloud", "cad", "volume", "dicom", "nrrd"]
+
+[compatibility]
+# Spec says ">=0.4.0,<0.6.0"; changed to match upstream tpt-nova 0.1.x (see TODO.md).
+nova = ">=0.1.0,<0.2.0"

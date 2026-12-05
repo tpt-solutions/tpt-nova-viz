@@ -1,0 +1,407 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Minimal DICOM reader for uncompressed grayscale images: implicit and explicit VR,
+//! little endian. Each file contributes one or more frames; files are stacked in order.
+//! Encapsulated (compressed) pixel data is reported as unsupported.
+use crate::Volume;
+use tpt_nova_viz_core::{DVec3, VizError, VizResult};
+
+/// Header facts taken from the first slice.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DicomInfo {
+    pub rows: usize,
+    pub columns: usize,
+    pub frames: usize,
+    pub bits_allocated: u16,
+    pub signed: bool,
+    pub transfer_syntax: String,
+    pub rescale_slope: f32,
+    pub rescale_intercept: f32,
+}
+
+const TS_IMPLICIT_LE: &str = "1.2.840.10008.1.2";
+const TS_EXPLICIT_LE: &str = "1.2.840.10008.1.2.1";
+
+/// `(tag, explicit VR, value length, header size)`.
+type Header = ((u16, u16), Option<[u8; 2]>, usize, usize);
+
+#[derive(Debug, Default)]
+struct Element {
+    tag: (u16, u16),
+    value: Vec<u8>,
+}
+
+fn u16_at(b: &[u8], at: usize) -> u16 {
+    u16::from_le_bytes([b[at], b[at + 1]])
+}
+
+fn u32_at(b: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]])
+}
+
+fn ds_value(bytes: &[u8]) -> Option<f32> {
+    std::str::from_utf8(bytes)
+        .ok()?
+        .trim_matches(|c: char| c == '\0' || c == ' ')
+        .parse()
+        .ok()
+}
+
+/// Reads elements of a dataset from `pos` to `end` (or until a delimiter when `end` is None)
+/// and collects the ones this reader needs. Nested sequences are skipped.
+struct Reader<'a> {
+    b: &'a [u8],
+    explicit: bool,
+}
+
+impl<'a> Reader<'a> {
+    fn read_header(&self, pos: usize) -> VizResult<Header> {
+        // Returns (tag, vr, value_length or 0xFFFF_FFFF, header_size).
+        if pos + 8 > self.b.len() {
+            return Err(VizError::Format("DICOM element header truncated".into()));
+        }
+        let tag = (u16_at(self.b, pos), u16_at(self.b, pos + 2));
+        if tag.0 == 0xFFFE {
+            // Item and delimiter tags never carry an explicit VR.
+            return Ok((tag, None, u32_at(self.b, pos + 4) as usize, 8));
+        }
+        if self.explicit {
+            let vr = [self.b[pos + 4], self.b[pos + 5]];
+            let long = matches!(
+                &vr,
+                b"OB"
+                    | b"OW"
+                    | b"OF"
+                    | b"SQ"
+                    | b"UN"
+                    | b"UT"
+                    | b"UC"
+                    | b"UR"
+                    | b"OD"
+                    | b"OL"
+                    | b"OV"
+                    | b"SV"
+                    | b"UV"
+            );
+            if long {
+                if pos + 12 > self.b.len() {
+                    return Err(VizError::Format("DICOM element header truncated".into()));
+                }
+                Ok((tag, Some(vr), u32_at(self.b, pos + 8) as usize, 12))
+            } else {
+                Ok((tag, Some(vr), u16_at(self.b, pos + 6) as usize, 8))
+            }
+        } else {
+            Ok((tag, None, u32_at(self.b, pos + 4) as usize, 8))
+        }
+    }
+
+    /// Parses elements until the end of the buffer, collecting into `out`.
+    fn elements(&self, mut pos: usize, end: usize, out: &mut Vec<Element>) -> VizResult<usize> {
+        while pos + 8 <= end {
+            let (tag, _vr, len, header) = self.read_header(pos)?;
+            if tag == (0xFFFE, 0xE0DD) || tag == (0xFFFE, 0xE00D) {
+                return Ok(pos + header);
+            }
+            let body = pos + header;
+            if len == 0xFFFF_FFFF {
+                // Undefined length: a sequence or encapsulated item; skip to its delimiter.
+                let next = self.skip_undefined(body, end)?;
+                pos = next;
+                continue;
+            }
+            let stop = body.checked_add(len).filter(|&s| s <= end).ok_or_else(|| {
+                VizError::Format(format!(
+                    "element {:04X},{:04X} overruns the data",
+                    tag.0, tag.1
+                ))
+            })?;
+            out.push(Element {
+                tag,
+                value: self.b[body..stop].to_vec(),
+            });
+            pos = stop;
+        }
+        Ok(pos)
+    }
+
+    fn skip_undefined(&self, body: usize, end: usize) -> VizResult<usize> {
+        // Walk items until the sequence delimiter; items may themselves be undefined length.
+        let mut pos = body;
+        let mut scratch = Vec::new();
+        while pos + 8 <= end {
+            let (tag, _, len, header) = self.read_header(pos)?;
+            if tag == (0xFFFE, 0xE0DD) {
+                return Ok(pos + header);
+            }
+            if tag == (0xFFFE, 0xE000) {
+                let item_body = pos + header;
+                if len == 0xFFFF_FFFF {
+                    pos = self.elements(item_body, end, &mut scratch)?;
+                } else {
+                    pos = item_body + len;
+                }
+                scratch.clear();
+                continue;
+            }
+            return Err(VizError::Format(
+                "unexpected tag inside undefined-length sequence".into(),
+            ));
+        }
+        Err(VizError::Format(
+            "undefined-length sequence without delimiter".into(),
+        ))
+    }
+}
+
+fn find(els: &[Element], tag: (u16, u16)) -> Option<&[u8]> {
+    els.iter()
+        .find(|e| e.tag == tag)
+        .map(|e| e.value.as_slice())
+}
+
+fn us(els: &[Element], tag: (u16, u16)) -> Option<u16> {
+    find(els, tag)
+        .filter(|v| v.len() >= 2)
+        .map(|v| u16::from_le_bytes([v[0], v[1]]))
+}
+
+/// Parses DICOM files (one per slice, already in stacking order) into a volume.
+///
+/// Voxels are converted with `RescaleSlope`/`RescaleIntercept`. Spacing uses
+/// `PixelSpacing` (row, column) in millimetres and `SliceThickness`, converted to metres.
+pub fn load_dicom_slices(files: &[Vec<u8>]) -> VizResult<(Volume, DicomInfo)> {
+    if files.is_empty() {
+        return Err(VizError::InvalidArgument("no DICOM files given".into()));
+    }
+    let mut slices: Vec<f32> = Vec::new();
+    let mut info: Option<DicomInfo> = None;
+    let mut spacing = DVec3::ONE;
+    for bytes in files {
+        let (els, ts) = parse_file(bytes)?;
+        let rows = us(&els, (0x0028, 0x0010))
+            .ok_or_else(|| VizError::Format("missing Rows".into()))? as usize;
+        let cols = us(&els, (0x0028, 0x0011))
+            .ok_or_else(|| VizError::Format("missing Columns".into()))? as usize;
+        let bits = us(&els, (0x0028, 0x0100)).unwrap_or(16);
+        let signed = us(&els, (0x0028, 0x0103)).unwrap_or(0) == 1;
+        let spp = us(&els, (0x0028, 0x0002)).unwrap_or(1);
+        if spp != 1 {
+            return Err(VizError::Unsupported(
+                "only grayscale (1 sample per pixel) DICOM".into(),
+            ));
+        }
+        let frames = find(&els, (0x0028, 0x0008))
+            .and_then(|v| std::str::from_utf8(v).ok()?.trim().parse::<usize>().ok())
+            .unwrap_or(1)
+            .max(1);
+        let slope = find(&els, (0x0028, 0x1053))
+            .and_then(ds_value)
+            .unwrap_or(1.0);
+        let intercept = find(&els, (0x0028, 0x1052))
+            .and_then(ds_value)
+            .unwrap_or(0.0);
+        let pixels = find(&els, (0x7FE0, 0x0010))
+            .ok_or_else(|| VizError::Format("missing PixelData".into()))?;
+        let width = match bits {
+            8 => 1,
+            16 => 2,
+            other => return Err(VizError::Unsupported(format!("{other}-bit DICOM pixels"))),
+        };
+        let per_frame = rows * cols;
+        if pixels.len() < per_frame * frames * width {
+            return Err(VizError::Format(
+                "PixelData shorter than Rows x Columns x frames".into(),
+            ));
+        }
+        for v in pixels[..per_frame * frames * width].chunks_exact(width) {
+            let raw = match (width, signed) {
+                (1, _) => v[0] as f32,
+                (_, true) => i16::from_le_bytes([v[0], v[1]]) as f32,
+                _ => u16::from_le_bytes([v[0], v[1]]) as f32,
+            };
+            slices.push(raw * slope + intercept);
+        }
+        if info.is_none() {
+            let ps = find(&els, (0x0028, 0x0030))
+                .and_then(|v| std::str::from_utf8(v).ok())
+                .map(|s| {
+                    s.trim_matches(|c: char| c == '\0' || c == ' ')
+                        .split('\\')
+                        .filter_map(|x| x.parse::<f64>().ok())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            let thick = find(&els, (0x0018, 0x0050))
+                .and_then(ds_value)
+                .map(f64::from)
+                .unwrap_or(1.0);
+            let row_mm = ps.first().copied().unwrap_or(1.0);
+            let col_mm = ps.get(1).copied().unwrap_or(row_mm);
+            spacing = DVec3::new(col_mm, row_mm, thick) * 1e-3;
+            info = Some(DicomInfo {
+                rows,
+                columns: cols,
+                frames,
+                bits_allocated: bits,
+                signed,
+                transfer_syntax: ts,
+                rescale_slope: slope,
+                rescale_intercept: intercept,
+            });
+        }
+    }
+    let info = info.expect("at least one file was parsed");
+    let dims = [
+        info.columns,
+        info.rows,
+        slices.len() / (info.rows * info.columns),
+    ];
+    let spacing = if spacing.cmpgt(DVec3::ZERO).all() {
+        spacing
+    } else {
+        DVec3::ONE
+    };
+    let volume = Volume::new(dims, spacing, slices)?;
+    Ok((volume, info))
+}
+
+/// Returns the elements of one file and its transfer syntax UID.
+fn parse_file(b: &[u8]) -> VizResult<(Vec<Element>, String)> {
+    let start = if b.len() >= 132 && &b[128..132] == b"DICM" {
+        132
+    } else {
+        0
+    };
+    // File meta information (group 0002) is always explicit VR little endian. Read only that
+    // group here; the dataset's VR style depends on the transfer syntax found in it.
+    let meta_reader = Reader { b, explicit: true };
+    let mut meta = Vec::new();
+    let mut pos = start;
+    while pos + 8 <= b.len() {
+        let (tag, _, len, header) = meta_reader.read_header(pos)?;
+        if tag.0 != 0x0002 || len == 0xFFFF_FFFF {
+            break;
+        }
+        let body = pos + header;
+        let stop = body
+            .checked_add(len)
+            .filter(|&s| s <= b.len())
+            .ok_or_else(|| VizError::Format("meta element overruns the file".into()))?;
+        meta.push(Element {
+            tag,
+            value: b[body..stop].to_vec(),
+        });
+        pos = stop;
+    }
+    let ts = find(&meta, (0x0002, 0x0010))
+        .map(|v| {
+            String::from_utf8_lossy(v)
+                .trim_matches(|c: char| c == '\0' || c == ' ')
+                .to_string()
+        })
+        .unwrap_or_else(|| TS_EXPLICIT_LE.to_string());
+    let explicit = match ts.as_str() {
+        TS_IMPLICIT_LE => false,
+        TS_EXPLICIT_LE => true,
+        other => {
+            return Err(VizError::Unsupported(format!(
+                "DICOM transfer syntax {other}"
+            )));
+        }
+    };
+    let reader = Reader { b, explicit };
+    let mut els = Vec::new();
+    reader.elements(pos, b.len(), &mut els)?;
+    Ok((els, ts))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn el_explicit_us(tag: (u16, u16), v: u16) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&tag.0.to_le_bytes());
+        out.extend_from_slice(&tag.1.to_le_bytes());
+        out.extend_from_slice(b"US");
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&v.to_le_bytes());
+        out
+    }
+
+    fn el_implicit(tag: (u16, u16), value: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(&tag.0.to_le_bytes());
+        out.extend_from_slice(&tag.1.to_le_bytes());
+        out.extend_from_slice(&(value.len() as u32).to_le_bytes());
+        out.extend_from_slice(value);
+        out
+    }
+
+    /// Builds an implicit-VR little-endian slice with a 2×2 16-bit image.
+    fn slice(pixels: [u16; 4], slope: &str) -> Vec<u8> {
+        let mut file = vec![0u8; 128];
+        file.extend_from_slice(b"DICM");
+        // Meta group: transfer syntax implicit LE, written explicitly (group 0002 is always explicit).
+        let uid = b"1.2.840.10008.1.2\0";
+        let mut meta = Vec::new();
+        meta.extend_from_slice(&0x0002u16.to_le_bytes());
+        meta.extend_from_slice(&0x0010u16.to_le_bytes());
+        meta.extend_from_slice(b"UI");
+        meta.extend_from_slice(&(uid.len() as u16).to_le_bytes());
+        meta.extend_from_slice(uid);
+        file.extend_from_slice(&meta);
+        let mut body = Vec::new();
+        body.extend(el_implicit((0x0028, 0x0010), &2u16.to_le_bytes()));
+        body.extend(el_implicit((0x0028, 0x0011), &2u16.to_le_bytes()));
+        body.extend(el_implicit((0x0028, 0x0100), &16u16.to_le_bytes()));
+        body.extend(el_implicit((0x0028, 0x1053), slope.as_bytes()));
+        body.extend(el_implicit((0x0028, 0x1052), b"-1024"));
+        body.extend(el_implicit((0x0028, 0x0030), b"0.5\\0.25"));
+        body.extend(el_implicit((0x0018, 0x0050), b"2.0"));
+        let mut px = Vec::new();
+        for p in pixels {
+            px.extend_from_slice(&p.to_le_bytes());
+        }
+        body.extend(el_implicit((0x7FE0, 0x0010), &px));
+        file.extend_from_slice(&body);
+        file
+    }
+
+    #[test]
+    fn implicit_slices_stack_with_rescale_and_spacing() {
+        let a = slice([0, 1000, 2000, 3000], "1");
+        let b = slice([10, 20, 30, 40], "2");
+        let (vol, info) = load_dicom_slices(&[a, b]).unwrap();
+        assert_eq!(vol.dims, [2, 2, 2]);
+        assert_eq!(vol.data[1], 1000.0 - 1024.0);
+        assert_eq!(vol.data[4], 10.0 * 2.0 - 1024.0);
+        assert!((vol.spacing.x - 0.00025).abs() < 1e-12);
+        assert!((vol.spacing.z - 0.002).abs() < 1e-12);
+        assert_eq!(info.transfer_syntax, TS_IMPLICIT_LE);
+    }
+
+    #[test]
+    fn explicit_vr_header_and_unsupported_syntax() {
+        let mut file = vec![0u8; 128];
+        file.extend_from_slice(b"DICM");
+        let uid = b"1.2.840.10008.1.2.4.50\0"; // JPEG baseline: compressed, not supported here
+        file.extend_from_slice(&0x0002u16.to_le_bytes());
+        file.extend_from_slice(&0x0010u16.to_le_bytes());
+        file.extend_from_slice(b"UI");
+        file.extend_from_slice(&(uid.len() as u16).to_le_bytes());
+        file.extend_from_slice(uid);
+        file.extend(el_explicit_us((0x0028, 0x0010), 1));
+        assert!(matches!(
+            load_dicom_slices(&[file]),
+            Err(VizError::Unsupported(_))
+        ));
+    }
+
+    #[test]
+    fn truncated_pixel_data_is_rejected() {
+        let mut f = slice([1, 2, 3, 4], "1");
+        f.truncate(f.len() - 4);
+        assert!(load_dicom_slices(&[f]).is_err());
+    }
+}

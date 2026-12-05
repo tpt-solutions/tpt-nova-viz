@@ -1,0 +1,96 @@
+# tpt-nova-viz-volume
+
+Volumetric data for [tpt-nova-viz](../../README.md): load raw, NRRD and DICOM volumes, shape them with transfer functions and window/level, inspect them as slices, clip them, and render them with a CPU direct volume renderer.
+
+Typical sources are medical CT and MRI scans, industrial CT, and gridded scientific simulation output.
+
+## Status
+
+**In active development.** The loaders, transfer functions, slicing, clipping and CPU raycaster are written, but at the time of writing the crate does not compile, so none of it is verified by tests. Treat this README as the intended scope until the crate builds again.
+
+## Features
+
+**Loading**
+
+- **Raw**: `load_raw(bytes, dims, spacing, ...)` takes explicit dimensions and voxel spacing. `parse_raw_format` reads the scalar type. Raw files carry no header, so dimensions must be supplied.
+- **NRRD**: `load_nrrd` and `parse_nrrd`, for raw and ASCII encodings with inline data.
+- **DICOM**: `load_dicom_slices` reads a stack of slices into one volume and returns `DicomInfo`. Scope is uncompressed grayscale with implicit or explicit VR.
+- **Dispatch**: `load_volume` loads a `VolumeDataSource`, and `source_for_path` infers the source from a file path. A raw source cannot be loaded through `load_volume` alone, because it needs dimensions. Call `load_raw` directly.
+- `VolumeData`, `VolumeFormat` and `VolumeDataSource` describe a volume and where it came from.
+
+**Shading**
+
+- `TransferFunction` maps scalar values to colour and opacity through `TransferControlPoint`s. `Curve` supplies the interpolation between points.
+- `window_level` applies a window centre and width to a scalar range.
+
+**Views**
+
+- `render_slice` extracts a 2D slice along an `Axis` (x, y or z), which gives axial, coronal and sagittal views.
+- `ClipPlane` removes samples on one side of a plane. Samples where `normal · p - offset >= 0` are kept.
+
+**Rendering**
+
+- `render_dvr` is a CPU direct volume renderer. It casts rays from a `RayCamera` (eye, target, up and field of view) through the volume, accumulating colour and opacity along each ray. `RenderOptions` sets the quality parameters.
+- `render_dvr_region` renders a sub-region, so a large image can be produced tile by tile.
+
+**Procedural**
+
+- `VolumeGenerator` is a trait for volumes computed in code, such as analytic test data.
+
+## Not yet implemented
+
+- A GPU 3D-texture upload path and GPU raycasting.
+- Marching-cubes isosurface extraction.
+- An interactive transfer-function editor.
+- Compressed DICOM transfer syntaxes.
+
+Tracked in [TODO.md](../../TODO.md) under Phase 5.
+
+## Installation
+
+Not yet published to crates.io:
+
+```toml
+[dependencies]
+tpt-nova-viz-volume = { git = "https://github.com/tpt-solutions/tpt-nova-viz" }
+```
+
+## Usage
+
+The typical flow is: load a volume, shape it with a transfer function and window/level, then extract a slice or render a view.
+
+- Load a raw volume with `load_raw`, passing the bytes, the dimensions and the voxel spacing, because raw files have no header. Load NRRD or DICOM with `load_nrrd` or `load_dicom_slices`.
+- Use `window_level` and a `TransferFunction` to decide what is visible.
+- Extract a slice with `render_slice` along an `Axis`, or render a view with `render_dvr` from a `RayCamera`.
+
+The exact signatures are still changing while the crate is in development. Check the crate's rustdoc for the current versions.
+
+## Key types
+
+| Type | Role |
+|---|---|
+| `Volume` | A loaded scalar grid |
+| `VolumeData`, `VolumeDataSource`, `VolumeFormat` | Descriptor, origin and encoding |
+| `TransferFunction`, `TransferControlPoint`, `Curve` | Scalar-to-colour mapping |
+| `DicomInfo` | Metadata from a DICOM series |
+| `RayCamera`, `RenderOptions` | Inputs to the raycaster |
+| `ClipPlane`, `Axis` | Clipping and slicing |
+| `VolumeGenerator` | Procedural volumes |
+
+## Testing
+
+```sh
+cargo test -p tpt-nova-viz-volume
+```
+
+## Part of tpt-nova-viz
+
+See the [workspace overview](../../README.md) or the [facade crate](../tpt-nova-viz/README.md) for the full crate list.
+
+## Contributing
+
+Contributions are accepted as issues only; see [CONTRIBUTING.md](../../CONTRIBUTING.md).
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](../../LICENSE-APACHE) or [MIT license](../../LICENSE-MIT) at your option.

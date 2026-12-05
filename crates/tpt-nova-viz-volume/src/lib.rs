@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Volumetric data for tpt-nova-viz: raw, NRRD and DICOM loaders, transfer functions,
+//! window/level, multi-slice extraction, clipping, and a CPU reference DVR raycaster.
+//!
+//! The raycaster is the reference implementation; there is no GPU 3D-texture path,
+//! no marching-cubes isosurface, and no interactive transfer-function editor yet.
+
+mod components;
+mod dicom;
+mod loader;
+mod nrrd;
+mod render;
+mod transfer;
+mod volume;
+
+pub use components::{
+    TransferControlPoint, TransferFunction, VolumeData, VolumeDataSource, VolumeFormat,
+};
+pub use dicom::{load_dicom_slices, DicomInfo};
+pub use loader::{load_raw, load_volume, parse_raw_format, source_for_path};
+pub use nrrd::{load_nrrd, parse_nrrd};
+pub use render::{
+    render_dvr, render_dvr_region, render_slice, Axis, ClipPlane, RayCamera, RenderOptions,
+};
+pub use transfer::{window_level, Curve};
+pub use volume::{Volume, VolumeGenerator};

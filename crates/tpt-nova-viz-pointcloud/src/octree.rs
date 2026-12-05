@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Octree chunking and screen-space-error level-of-detail selection.
+//!
+//! Points are reordered so that every node owns a contiguous range of the arena.
+//! Internal nodes render a decimated *representative* of their range; leaves render
+//! all of their points. A node is drawn once its projected size drops below the
+//! configured pixel error; otherwise its children are visited.
+use crate::{ChunkId, Point};
+use std::ops::Range;
+use tpt_nova_viz_core::{Aabb, DVec3, ViewParams, VizResult};
+
+/// One octree cell.
+#[derive(Debug, Clone)]
+pub struct OctreeNode {
+    pub id: ChunkId,
+    pub bounds: Aabb,
+    pub depth: u8,
+    /// Points of this subtree, as indices into the octree arena.
+    pub range: Range<usize>,
+    pub children: Vec<usize>,
+}
+
+impl OctreeNode {
+    pub fn is_leaf(&self) -> bool {
+        self.children.is_empty()
+    }
+}
+
+/// LOD parameters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LodSettings {
+    /// A node is drawn once its projected size is at most this many pixels.
+    pub max_screen_error_px: f64,
+}
+
+impl Default for LodSettings {
+    fn default() -> Self {
+        Self {
+            max_screen_error_px: 2.0,
+        }
+    }
+}
+
+/// A node chosen for drawing this frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LodSelection {
+    pub node: usize,
+    /// Projected size of the node in pixels (infinite when the eye is inside it).
+    pub screen_error_px: f64,
+    /// Detail weight in `0..=1`; see `detail_weight`.
+    pub detail_weight: f32,
+}
+
+/// Spatial index over a point set.
+#[derive(Debug, Clone)]
+pub struct Octree {
+    nodes: Vec<OctreeNode>,
+    points: Vec<Point>,
+    max_points_per_chunk: usize,
+}
+
+fn octant_of(p: DVec3, center: DVec3) -> usize {
+    (p.x >= center.x) as usize
+        | ((p.y >= center.y) as usize) << 1
+        | ((p.z >= center.z) as usize) << 2
+}
+
+impl Octree {
+    /// Builds an octree. Non-finite points are dropped. Nodes split while they hold more
+    /// than `max_points_per_chunk` points and are shallower than `max_depth`.
+    pub fn build(
+        mut points: Vec<Point>,
+        max_points_per_chunk: usize,
+        max_depth: u8,
+    ) -> VizResult<Self> {
+        if max_points_per_chunk == 0 {
+            return Err(tpt_nova_viz_core::VizError::InvalidArgument(
+                "max_points_per_chunk must be at least 1".into(),
+            ));
+        }
+        points.retain(|p| p.position.is_finite());
+        let mut octree = Self {
+            nodes: Vec::new(),
+            points: Vec::new(),
+            max_points_per_chunk,
+        };
+        if points.is_empty() {
+            return Ok(octree);
+        }
+        let tight = Aabb::from_points(points.iter().map(|p| p.position));
+        let half = (tight.size().max_element() * 0.5).max(0.5);
+        let c = tight.center();
+        let root = Aabb::new(c - DVec3::splat(half), c + DVec3::splat(half));
+        let n = points.len();
+        build_node(
+            &mut points,
+            &mut octree.nodes,
+            root,
+            0,
+            0,
+            max_points_per_chunk,
+            max_depth,
+        );
+        octree.points = points;
+        debug_assert_eq!(octree.points.len(), n);
+        Ok(octree)
+    }
+
+    pub fn nodes(&self) -> &[OctreeNode] {
+        &self.nodes
+    }
+
+    /// Arena of all points, grouped by node range.
+    pub fn points(&self) -> &[Point] {
+        &self.points
+    }
+
+    pub fn root(&self) -> Option<usize> {
+        (!self.nodes.is_empty()).then_some(0)
+    }
+
+    pub fn max_points_per_chunk(&self) -> usize {
+        self.max_points_per_chunk
+    }
+
+    /// All points owned by `node`.
+    pub fn node_points(&self, node: usize) -> &[Point] {
+        &self.points[self.nodes[node].range.clone()]
+    }
+
+    /// The points drawn for `node`: all of them for leaves, otherwise an evenly strided
+    /// subset of at most `max_points_per_chunk` points.
+    pub fn representative(&self, node: usize) -> impl Iterator<Item = &Point> + '_ {
+        let pts = self.node_points(node);
+        let stride = pts.len().div_ceil(self.max_points_per_chunk).max(1);
+        let stride = if self.nodes[node].is_leaf() {
+            1
+        } else {
+            stride
+        };
+        pts.iter().step_by(stride)
+    }
+
+    /// Number of points [`Octree::representative`] yields for `node`.
+    pub fn representative_len(&self, node: usize) -> usize {
+        let n = self.nodes[node].range.len();
+        if self.nodes[node].is_leaf() {
+            n
+        } else {
+            n.div_ceil(n.div_ceil(self.max_points_per_chunk).max(1))
+        }
+    }
+
+    /// Frustum-culled, screen-error-driven selection of nodes to draw.
+    pub fn select(&self, view: &ViewParams, settings: LodSettings) -> Vec<LodSelection> {
+        let mut out = Vec::new();
+        if let Some(root) = self.root() {
+            let frustum = view.frustum();
+            self.select_rec(root, view, &frustum, settings, &mut out);
+        }
+        out
+    }
+
+    fn select_rec(
+        &self,
+        idx: usize,
+        view: &ViewParams,
+        frustum: &tpt_nova_viz_core::Frustum,
+        settings: LodSettings,
+        out: &mut Vec<LodSelection>,
+    ) {
+        let node = &self.nodes[idx];
+        if !frustum.intersects_aabb(&node.bounds) {
+            return;
+        }
+        let dist = distance_to_box(view.eye, &node.bounds);
+        let err = if dist <= 0.0 {
+            f64::INFINITY
+        } else {
+            node.bounds.diagonal() * view.pixels_per_unit(dist)
+        };
+        if node.is_leaf() || err <= settings.max_screen_error_px {
+            out.push(LodSelection {
+                node: idx,
+                screen_error_px: err,
+                detail_weight: detail_weight(err, settings.max_screen_error_px),
+            });
+            return;
+        }
+        for &child in &node.children {
+            self.select_rec(child, view, frustum, settings, out);
+        }
+    }
+}
+
+fn build_node(
+    points: &mut [Point],
+    nodes: &mut Vec<OctreeNode>,
+    bounds: Aabb,
+    depth: u8,
+    offset: usize,
+    max: usize,
+    max_depth: u8,
+) -> usize {
+    let idx = nodes.len();
+    nodes.push(OctreeNode {
+        id: ChunkId(idx as u64),
+        bounds,
+        depth,
+        range: offset..offset + points.len(),
+        children: Vec::new(),
+    });
+    if points.len() <= max || depth >= max_depth {
+        return idx;
+    }
+    let center = bounds.center();
+    points.sort_unstable_by_key(|p| octant_of(p.position, center));
+    let mut start = 0;
+    for oct in 0..8 {
+        let len = points[start..]
+            .iter()
+            .take_while(|p| octant_of(p.position, center) == oct)
+            .count();
+        if len > 0 {
+            let child = build_node(
+                &mut points[start..start + len],
+                nodes,
+                bounds.octant(oct),
+                depth + 1,
+                offset + start,
+                max,
+                max_depth,
+            );
+            nodes[idx].children.push(child);
+        }
+        start += len;
+    }
+    idx
+}
+
+fn distance_to_box(p: DVec3, b: &Aabb) -> f64 {
+    p.clamp(b.min, b.max).distance(p)
+}
+
+/// Detail weight: `1.0` while the node is within the error budget, falling to `0.0` at
+/// twice the budget. Renderers cross-fade between levels with this value to avoid popping.
+pub fn detail_weight(error_px: f64, threshold_px: f64) -> f32 {
+    if threshold_px <= 0.0 {
+        return 0.0;
+    }
+    ((2.0 * threshold_px - error_px) / threshold_px).clamp(0.0, 1.0) as f32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tpt_nova_viz_core::{DMat4, Frustum};
+
+    fn grid_points(n: usize) -> Vec<Point> {
+        let mut v = Vec::new();
+        for z in 0..n {
+            for y in 0..n {
+                for x in 0..n {
+                    v.push(Point::at(DVec3::new(x as f64, y as f64, z as f64)));
+                }
+            }
+        }
+        v
+    }
+
+    #[test]
+    fn build_keeps_every_point_and_partitions_ranges() {
+        let tree = Octree::build(grid_points(8), 16, 10).unwrap();
+        assert_eq!(tree.points().len(), 512);
+        // Leaves partition the arena exactly.
+        let mut covered = vec![false; 512];
+        for node in tree.nodes().iter().filter(|n| n.is_leaf()) {
+            assert!(node.range.len() <= 16);
+            for i in node.range.clone() {
+                assert!(!covered[i]);
+                covered[i] = true;
+                assert!(node.bounds.contains(tree.points()[i].position));
+            }
+        }
+        assert!(covered.iter().all(|&c| c));
+    }
+
+    #[test]
+    fn empty_and_invalid_inputs() {
+        assert!(Octree::build(Vec::new(), 4, 4).unwrap().root().is_none());
+        assert!(Octree::build(grid_points(2), 0, 4).is_err());
+        let mut pts = grid_points(2);
+        pts.push(Point::at(DVec3::new(f64::NAN, 0.0, 0.0)));
+        assert_eq!(Octree::build(pts, 4, 4).unwrap().points().len(), 8);
+    }
+
+    #[test]
+    fn lod_refines_nearby_and_coarsens_far() {
+        let big: Vec<Point> = (0..20_000)
+            .map(|i| {
+                let f = i as f64;
+                Point::at(DVec3::new(
+                    f.sin() * 100.0,
+                    (f * 0.7).cos() * 100.0,
+                    (f * 0.3).sin() * 100.0,
+                ))
+            })
+            .collect();
+        let tree = Octree::build(big, 256, 12).unwrap();
+        let settings = LodSettings::default();
+        let view_at = |eye: DVec3| {
+            let proj = DMat4::perspective_rh_gl(60f64.to_radians(), 1.0, 0.1, 100_000.0);
+            let view = DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
+            ViewParams {
+                eye,
+                view_proj: proj * view,
+                fov_y: 60f64.to_radians(),
+                viewport_height_px: 1000.0,
+            }
+        };
+        let near = tree.select(&view_at(DVec3::new(0.0, 0.0, 400.0)), settings);
+        let far = tree.select(&view_at(DVec3::new(0.0, 0.0, 50_000.0)), settings);
+        assert!(!near.is_empty() && !far.is_empty());
+        assert!(
+            near.len() > far.len(),
+            "near={} far={}",
+            near.len(),
+            far.len()
+        );
+        for s in &far {
+            assert!(
+                s.screen_error_px <= settings.max_screen_error_px || tree.nodes()[s.node].is_leaf()
+            );
+        }
+    }
+
+    #[test]
+    fn frustum_culls_everything_behind_the_camera() {
+        let tree = Octree::build(grid_points(8), 8, 8).unwrap();
+        let eye = DVec3::new(3.5, 3.5, 100.0);
+        let proj = DMat4::perspective_rh_gl(60f64.to_radians(), 1.0, 0.1, 1000.0);
+        let view = DMat4::look_at_rh(eye, eye + DVec3::Z * 10.0, DVec3::Y); // looking away
+        let vp = ViewParams {
+            eye,
+            view_proj: proj * view,
+            fov_y: 60f64.to_radians(),
+            viewport_height_px: 800.0,
+        };
+        assert!(tree.select(&vp, LodSettings::default()).is_empty());
+        assert!(!Frustum::from_view_proj(vp.view_proj).contains_point(DVec3::ZERO));
+    }
+
+    #[test]
+    fn detail_weight_ramps() {
+        assert_eq!(detail_weight(0.5, 2.0), 1.0);
+        assert_eq!(detail_weight(4.0, 2.0), 0.0);
+        assert!((detail_weight(3.0, 2.0) - 0.5).abs() < 1e-6);
+    }
+}

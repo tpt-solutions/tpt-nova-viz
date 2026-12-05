@@ -1,0 +1,18 @@
+[package]
+name = "tpt-nova-viz-measure"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Precision measurement tools"
+readme = "README.md"
+keywords = ["measurement", "geometry", "engineering", "distance", "angle"]
+categories = ["science", "mathematics"]
+
+[dependencies]
+tpt-nova-viz-core.workspace = true
+tpt-nova-ecs.workspace = true
+tpt-nova-drivers.workspace = true
+serde.workspace = true
+serde_json.workspace = true

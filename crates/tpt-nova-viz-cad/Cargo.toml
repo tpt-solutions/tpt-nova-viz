@@ -1,0 +1,17 @@
+[package]
+name = "tpt-nova-viz-cad"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "CAD mesh parsing (OBJ, glTF, STL) and assembly/explode/section tools"
+readme = "README.md"
+keywords = ["cad", "mesh", "gltf", "stl", "obj"]
+categories = ["graphics", "parser-implementations"]
+
+[dependencies]
+tpt-nova-viz-core.workspace = true
+tpt-nova-ecs.workspace = true
+serde_json.workspace = true
+time.workspace = true

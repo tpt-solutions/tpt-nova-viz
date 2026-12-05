@@ -1,0 +1,18 @@
+[package]
+name = "tpt-nova-viz-export"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Export to PNG/JPEG/PDF/MP4/glTF/OBJ/STL"
+readme = "README.md"
+keywords = ["export", "pdf", "gltf", "ffmpeg", "png"]
+categories = ["multimedia::images", "multimedia::video", "graphics"]
+
+[dependencies]
+tpt-nova-viz-core.workspace = true
+tpt-nova-viz-cad.workspace = true
+tpt-nova-ecs.workspace = true
+image.workspace = true
+serde_json.workspace = true
