@@ -4,45 +4,64 @@
 //! [`ChunkStreamer`] is a world resource holding one [`StreamState`] per point cloud
 //! entity. Each tick the systems run in this order:
 //! 1. `pointcloud_lod_system` selects visible nodes at the right detail.
-//! 2. `pointcloud_stream_system` makes selected nodes resident (budget-limited per tick).
-//! 3. `pointcloud_cleanup_system` evicts least-recently-used nodes above the point budget.
+//! 2. `pointcloud_stream_system` makes selected nodes resident by reading their points from the
+//!    chunk store (budget-limited per tick).
+//! 3. `pointcloud_cleanup_system` evicts least-recently-used nodes above the point budget,
+//!    releasing their points from memory.
 //!
-//! Residency models what a renderer would keep on the GPU. The octree arena still holds
-//! every point in memory, so reading chunks from disk on demand is not implemented.
-use crate::{ChunkId, LodSelection, LodSettings, Octree, PointCloud};
+//! A [`StreamState`] keeps only the node hierarchy in memory. Point data lives in the chunk
+//! store and is read back for resident nodes. Building the octree still needs the whole input
+//! in memory once; streaming the input itself is not done.
+use crate::{
+    ChunkId, ChunkStore, LodSelection, LodSettings, Octree, OctreeIndex, Point, PointCloud,
+};
 use std::collections::{HashMap, HashSet};
 use tpt_nova_ecs::{Entity, World};
-use tpt_nova_viz_core::ViewParams;
+use tpt_nova_viz_core::{ViewParams, VizResult};
 
 /// Per-cloud streaming state.
 pub struct StreamState {
-    pub octree: Octree,
+    pub index: OctreeIndex,
     pub settings: LodSettings,
     /// Nodes chosen by the most recent LOD pass.
     pub selected: Vec<LodSelection>,
     /// Resident nodes mapped to the tick they were last needed.
     resident: HashMap<usize, u64>,
+    /// Points of resident nodes, already reduced to the representative subset.
+    cache: HashMap<usize, Vec<Point>>,
+    store: ChunkStore,
+    /// Chunks that were selected but could not be read back from the store.
+    pub load_errors: usize,
 }
 
 impl StreamState {
-    pub fn new(octree: Octree, settings: LodSettings) -> Self {
-        Self {
-            octree,
+    /// Writes every node of `octree` to `store`, then keeps only the node hierarchy.
+    pub fn new(octree: Octree, settings: LodSettings, store: ChunkStore) -> VizResult<Self> {
+        let (index, points) = octree.into_parts();
+        store.write_nodes(index.nodes(), &points)?;
+        Ok(Self {
+            index,
             settings,
             selected: Vec::new(),
             resident: HashMap::new(),
-        }
+            cache: HashMap::new(),
+            store,
+            load_errors: 0,
+        })
+    }
+
+    /// Points drawn for a resident node, or `None` when the node is not resident.
+    pub fn node_points(&self, node: usize) -> Option<&[Point]> {
+        self.cache.get(&node).map(Vec::as_slice)
     }
 
     pub fn resident_nodes(&self) -> impl Iterator<Item = usize> + '_ {
         self.resident.keys().copied()
     }
 
-    fn resident_points(&self) -> usize {
-        self.resident
-            .keys()
-            .map(|&n| self.octree.representative_len(n))
-            .sum()
+    /// Points held in memory for resident nodes.
+    pub fn resident_points(&self) -> usize {
+        self.cache.values().map(Vec::len).sum()
     }
 }
 
@@ -104,12 +123,13 @@ pub fn pointcloud_lod_system(world: &mut World) {
     };
     if let Some(streamer) = world.resource_mut::<ChunkStreamer>() {
         for state in streamer.clouds.values_mut() {
-            state.selected = state.octree.select(&view, state.settings);
+            state.selected = state.index.select(&view, state.settings);
         }
     }
 }
 
-/// Makes selected nodes resident, up to `loads_per_tick` new nodes per call.
+/// Makes selected nodes resident, reading their points from the chunk store. At most
+/// `loads_per_tick` nodes are read per call.
 pub fn pointcloud_stream_system(world: &mut World) {
     let snapshot = {
         let Some(streamer) = world.resource_mut::<ChunkStreamer>() else {
@@ -125,7 +145,14 @@ pub fn pointcloud_stream_system(world: &mut World) {
                     *last = tick;
                 } else if budget > 0 {
                     budget -= 1;
-                    state.resident.insert(node, tick);
+                    match state.store.read(ChunkId(node as u64)) {
+                        Ok(points) => {
+                            let points = state.index.representative_of(node, points);
+                            state.cache.insert(node, points);
+                            state.resident.insert(node, tick);
+                        }
+                        Err(_) => state.load_errors += 1,
+                    }
                 }
             }
         }
@@ -135,7 +162,7 @@ pub fn pointcloud_stream_system(world: &mut World) {
 }
 
 /// Evicts least-recently-used nodes that are not selected this frame until the resident
-/// point count is within `point_budget`.
+/// point count is within `point_budget`. Evicted points are released from memory.
 pub fn pointcloud_cleanup_system(world: &mut World) {
     let snapshot = {
         let Some(streamer) = world.resource_mut::<ChunkStreamer>() else {
@@ -159,7 +186,9 @@ pub fn pointcloud_cleanup_system(world: &mut World) {
                 if total <= budget {
                     break;
                 }
-                total -= state.octree.representative_len(node);
+                if let Some(points) = state.cache.remove(&node) {
+                    total -= points.len();
+                }
                 state.resident.remove(&node);
             }
         }

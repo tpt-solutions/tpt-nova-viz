@@ -65,7 +65,13 @@ mod tests {
         let mut world = World::new();
         let entity = world.spawn();
         let mut streamer = ChunkStreamer::new(10_000, 16);
-        streamer.insert(entity, StreamState::new(octree, LodSettings::default()));
+        let dir = std::env::temp_dir().join(format!("tpt-driver-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = crate::ChunkStore::open(dir).unwrap();
+        streamer.insert(
+            entity,
+            StreamState::new(octree, LodSettings::default(), store).unwrap(),
+        );
         world.add_resource(streamer);
 
         let eye = DVec3::new(10.0, 10.0, 80.0);

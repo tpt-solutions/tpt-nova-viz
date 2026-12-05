@@ -203,7 +203,10 @@ fn streaming_systems_respect_budget_and_update_components() {
         },
     );
     let mut streamer = ChunkStreamer::new(2_000, 1_000);
-    streamer.insert(entity, StreamState::new(octree, LodSettings::default()));
+    streamer.insert(
+        entity,
+        StreamState::new(octree, LodSettings::default(), temp_store("stream")).unwrap(),
+    );
     world.add_resource(streamer);
 
     // Camera far away: a few coarse nodes only.
@@ -242,7 +245,7 @@ fn streaming_systems_respect_budget_and_update_components() {
         assert!(!st.selected.is_empty());
         st.selected
             .iter()
-            .map(|sel| st.octree.representative_len(sel.node))
+            .map(|sel| st.index.representative_len(sel.node))
             .sum::<usize>()
     };
     {
@@ -277,7 +280,7 @@ fn streaming_systems_respect_budget_and_update_components() {
         let st = s.clouds.get(&entity).unwrap();
         st.selected
             .iter()
-            .map(|sel| st.octree.representative_len(sel.node))
+            .map(|sel| st.index.representative_len(sel.node))
             .sum::<usize>()
     };
     assert!(
@@ -406,4 +409,97 @@ fn e57_is_not_a_streaming_format() {
         loader_for(PointCloudFormat::E57),
         Err(tpt_nova_viz_core::VizError::Unsupported(_))
     ));
+}
+
+/// A chunk store in a fresh directory under the system temp dir.
+fn temp_store(name: &str) -> ChunkStore {
+    let dir = std::env::temp_dir().join(format!("tpt-pc-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    ChunkStore::open(dir).unwrap()
+}
+
+#[test]
+fn paged_residency_reads_points_from_disk_and_releases_them() {
+    use tpt_nova_viz_pointcloud::{
+        pointcloud_cleanup_system, pointcloud_lod_system, pointcloud_stream_system,
+    };
+    let pts: Vec<Point> = (0..4000)
+        .map(|i| {
+            Point::at(DVec3::new(
+                (i % 40) as f64,
+                ((i / 40) % 40) as f64,
+                (i / 1600) as f64,
+            ))
+        })
+        .collect();
+    let octree = Octree::build(pts, 64, 8).unwrap();
+    let leaves_points = octree.nodes().iter().filter(|n| n.is_leaf()).count();
+    assert!(leaves_points > 4);
+    let state = StreamState::new(octree, LodSettings::default(), temp_store("paged")).unwrap();
+
+    let mut world = World::new();
+    let entity = world.spawn();
+    let mut streamer = ChunkStreamer::new(300, 1_000);
+    streamer.insert(entity, state);
+    world.add_resource(streamer);
+    // Camera close to the cloud, so the first pass needs fine nodes.
+    world.add_resource(view(
+        DVec3::new(20.0, 20.0, 60.0),
+        DVec3::new(20.0, 20.0, 0.0),
+    ));
+
+    pointcloud_lod_system(&mut world);
+    pointcloud_stream_system(&mut world);
+    {
+        let streamer = world.resource::<ChunkStreamer>().unwrap();
+        let st = streamer.clouds.values().next().unwrap();
+        assert_eq!(st.load_errors, 0);
+        let resident: Vec<usize> = st.resident_nodes().collect();
+        assert!(!resident.is_empty(), "selected nodes became resident");
+        for n in resident {
+            let pts = st.node_points(n).expect("resident node has points");
+            assert_eq!(pts.len(), st.index.representative_len(n));
+        }
+    }
+    // Overflow the budget by moving the camera far away: old nodes must be released.
+    world.add_resource(view(
+        DVec3::new(20.0, 20.0, 5000.0),
+        DVec3::new(20.0, 20.0, 0.0),
+    ));
+    pointcloud_lod_system(&mut world);
+    pointcloud_stream_system(&mut world);
+    pointcloud_cleanup_system(&mut world);
+    let streamer = world.resource::<ChunkStreamer>().unwrap();
+    let st = streamer.clouds.values().next().unwrap();
+    // Selected nodes are never evicted, so the budget can only be exceeded by what the current
+    // view needs.
+    let needed: usize = st
+        .selected
+        .iter()
+        .map(|s| st.index.representative_len(s.node))
+        .sum();
+    assert!(
+        streamer.resident_points() <= streamer.point_budget.max(needed),
+        "resident {} exceeds budget {} and selection {}",
+        streamer.resident_points(),
+        streamer.point_budget,
+        needed
+    );
+    let total: usize = st
+        .resident_nodes()
+        .map(|n| st.node_points(n).unwrap().len())
+        .sum();
+    assert_eq!(
+        total,
+        st.resident_points(),
+        "memory accounting matches the cache"
+    );
+    for n in 0..st.index.nodes().len() {
+        if !st.resident_nodes().any(|r| r == n) {
+            assert!(
+                st.node_points(n).is_none(),
+                "evicted node {n} released its points"
+            );
+        }
+    }
 }

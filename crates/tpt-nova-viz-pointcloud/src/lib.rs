@@ -6,8 +6,9 @@
 //! screen-error LOD selection with frustum culling, a disk-backed chunk store for
 //! node-by-node reads, colour mapping, the `pointcloud_*` systems, LAZ (LASzip-compressed
 //! LAS, via the `laz` crate) and E57 (via the `e57` crate, path-based through [`load_file`]).
-//! GPU point-sprite rendering is not implemented. The chunk store is not yet driven by the
-//! streaming system, which still works from the in-memory tree.
+//! Streaming pages node points in from the chunk store and releases them on eviction, so the
+//! resident point budget bounds memory. GPU point rendering lives in `tpt-nova-viz-render`.
+//! Building the octree still needs the whole input in memory once.
 
 mod chunk_store;
 mod color;
@@ -31,7 +32,7 @@ pub use loader::{
     load_file, load_points, loader_for, parse_las_header, select_strategy, AsciiLoader, LasHeader,
     LasLoader, LoadStrategy, PointLoader,
 };
-pub use octree::{LodSelection, LodSettings, Octree, OctreeNode};
+pub use octree::{LodSelection, LodSettings, Octree, OctreeIndex, OctreeNode};
 pub use point::{ChunkId, Point, PointCloudFormat};
 pub use stream::{
     pointcloud_cleanup_system, pointcloud_lod_system, pointcloud_stream_system, ChunkStreamer,

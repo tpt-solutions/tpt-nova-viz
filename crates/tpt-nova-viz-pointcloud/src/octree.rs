@@ -143,15 +143,71 @@ impl Octree {
 
     /// Number of points [`Octree::representative`] yields for `node`.
     pub fn representative_len(&self, node: usize) -> usize {
-        let n = self.nodes[node].range.len();
-        if self.nodes[node].is_leaf() {
-            n
-        } else {
-            n.div_ceil(n.div_ceil(self.max_points_per_chunk).max(1))
-        }
+        representative_len(&self.nodes[node], self.max_points_per_chunk)
     }
 
     /// Frustum-culled, screen-error-driven selection of nodes to draw.
+    pub fn select(&self, view: &ViewParams, settings: LodSettings) -> Vec<LodSelection> {
+        select_nodes(&self.nodes, self.root(), view, settings)
+    }
+
+    /// Splits the tree into its node hierarchy and the point arena. The hierarchy alone is
+    /// enough for selection; the points can be written to a chunk store and released.
+    pub fn into_parts(self) -> (OctreeIndex, Vec<Point>) {
+        (
+            OctreeIndex {
+                nodes: self.nodes,
+                max_points_per_chunk: self.max_points_per_chunk,
+            },
+            self.points,
+        )
+    }
+}
+
+fn representative_len(node: &OctreeNode, cap: usize) -> usize {
+    let n = node.range.len();
+    if node.is_leaf() {
+        n
+    } else {
+        n.div_ceil(n.div_ceil(cap).max(1))
+    }
+}
+
+/// The node hierarchy of an octree, without its points.
+pub struct OctreeIndex {
+    nodes: Vec<OctreeNode>,
+    max_points_per_chunk: usize,
+}
+
+impl OctreeIndex {
+    pub fn nodes(&self) -> &[OctreeNode] {
+        &self.nodes
+    }
+
+    pub fn root(&self) -> Option<usize> {
+        (!self.nodes.is_empty()).then_some(0)
+    }
+
+    pub fn max_points_per_chunk(&self) -> usize {
+        self.max_points_per_chunk
+    }
+
+    /// Number of points drawn for `node`, as [`Octree::representative_len`].
+    pub fn representative_len(&self, node: usize) -> usize {
+        representative_len(&self.nodes[node], self.max_points_per_chunk)
+    }
+
+    /// Reduces the full point range of `node` to the points drawn for it, using the same
+    /// stride as [`Octree::representative`].
+    pub fn representative_of(&self, node: usize, points: Vec<Point>) -> Vec<Point> {
+        let stride = if self.nodes[node].is_leaf() {
+            1
+        } else {
+            points.len().div_ceil(self.max_points_per_chunk).max(1)
+        };
+        points.into_iter().step_by(stride).collect()
+    }
+
     pub fn select(&self, view: &ViewParams, settings: LodSettings) -> Vec<LodSelection> {
         select_nodes(&self.nodes, self.root(), view, settings)
     }

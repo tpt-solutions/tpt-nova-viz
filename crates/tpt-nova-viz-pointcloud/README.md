@@ -34,7 +34,7 @@ Both produce the same node layout and use the same screen-space-error selection 
 
 - LAS point formats 6–10, and LAZ/E57 colour and extra-byte fields beyond RGB and intensity.
 - Streaming LAZ (it is buffered, not streamed).
-- Out-of-core preprocessing that streams input larger than RAM.
+- Out-of-core preprocessing: the octree is built from the whole input in memory. Streaming reads node points from the chunk store after that build.
 - GPU point-sprite rendering, occlusion culling and seamless LOD transitions.
 - A quadtree (2D only, not relevant to 3D clouds).
 

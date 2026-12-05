@@ -22,6 +22,8 @@ struct VsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) color: vec4<f32>,
+    @location(2) corner: vec2<f32>,
+    @location(3) sprite: f32,
 };
 
 @vertex
@@ -32,11 +34,17 @@ fn vs_main(v: VsIn) -> VsOut {
     o.clip = vec4<f32>(clip.xy + offset * clip.w, clip.z, clip.w);
     o.normal = v.normal;
     o.color = v.color;
+    o.corner = v.corner;
+    o.sprite = select(0.0, 1.0, v.size > 0.0);
     return o;
 }
 
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
+    // Point sprites are discs: drop fragments outside the inscribed circle of the square.
+    if (i.sprite > 0.5 && length(i.corner) > 0.5) {
+        discard;
+    }
     // Zero normal means an unlit primitive (points and lines).
     let len2 = dot(i.normal, i.normal);
     if (len2 == 0.0) {

@@ -204,7 +204,12 @@ fn large_point_is_a_square_of_pixels() {
     let drawn = count_not(&img, BG);
     assert!(
         drawn.len() >= 30,
-        "an 8 px sprite covers a block: {}",
+        "an 8 px sprite covers a disc: {}",
+        drawn.len()
+    );
+    assert!(
+        drawn.len() < 64,
+        "the disc leaves the square corners empty: {}",
         drawn.len()
     );
     assert!(drawn.iter().all(|p| *p == [0, 0, 255, 255]));
