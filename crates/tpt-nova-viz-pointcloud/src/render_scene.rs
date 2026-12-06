@@ -5,9 +5,34 @@
 //! `pointcloud_stream_system` and `pointcloud_cleanup_system` first. The scene then holds the
 //! points of each cloud's selected nodes that are resident now, coloured by the cloud's
 //! [`ColorMode`](crate::ColorMode) and sized by its `point_size`.
-use crate::{map_colors, ChunkStreamer, PointCloud};
+use crate::{map_colors, ChunkStreamer, Point, PointCloud};
 use tpt_nova_ecs::World;
+use tpt_nova_viz_core::DVec3;
 use tpt_nova_viz_render::{Scene, ScenePoint};
+
+/// Whether a point is drawn at detail weight `w`. The choice depends only on the position, so
+/// a point keeps the same decision from frame to frame. As `w` falls, the drawn set shrinks
+/// nested, so a node fades out smoothly rather than popping.
+fn keep(position: DVec3, w: f32) -> bool {
+    if w >= 1.0 {
+        return true;
+    }
+    if w <= 0.0 {
+        return false;
+    }
+    unit_hash(position) < f64::from(w)
+}
+
+/// Maps a position to a value in `[0, 1)` with a 64-bit mix of its bit patterns.
+fn unit_hash(p: DVec3) -> f64 {
+    let mut h = p.x.to_bits() ^ p.y.to_bits().rotate_left(21) ^ p.z.to_bits().rotate_left(42);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    h ^= h >> 33;
+    (h >> 11) as f64 / (1u64 << 53) as f64
+}
 
 /// Builds the scene for this frame. Returns an empty scene (with `background`) when no
 /// [`ChunkStreamer`] resource exists.
@@ -27,10 +52,15 @@ pub fn pointcloud_scene(world: &World, background: [u8; 4]) -> Scene {
             let Some(points) = state.node_points(sel.node) else {
                 continue;
             };
-            let colors = map_colors(points, pc.color_mode, &pc.bounds);
+            let kept: Vec<Point> = points
+                .iter()
+                .copied()
+                .filter(|p| keep(p.position, sel.detail_weight))
+                .collect();
+            let colors = map_colors(&kept, pc.color_mode, &pc.bounds);
             scene
                 .points
-                .extend(points.iter().zip(colors).map(|(p, c)| ScenePoint {
+                .extend(kept.iter().zip(colors).map(|(p, c)| ScenePoint {
                     position: p.position,
                     color: c.to_rgba8(),
                     size: pc.point_size,
@@ -114,6 +144,27 @@ mod tests {
         let (world, _) = world_with_cloud("cold", 1.0);
         let scene = pointcloud_scene(&world, [0, 0, 0, 255]);
         assert!(scene.points.is_empty());
+    }
+
+    #[test]
+    fn kept_fraction_follows_the_detail_weight() {
+        let pts: Vec<DVec3> = (0..20_000)
+            .map(|i| {
+                DVec3::new(
+                    i as f64 * 0.37,
+                    (i % 97) as f64 * 1.3,
+                    (i / 97) as f64 * 0.11,
+                )
+            })
+            .collect();
+        for w in [0.25f32, 0.5, 0.75] {
+            let kept = pts.iter().filter(|&&p| keep(p, w)).count() as f64 / pts.len() as f64;
+            assert!((kept - f64::from(w)).abs() < 0.02, "w={w} kept={kept}");
+        }
+        assert!(pts.iter().all(|&p| keep(p, 1.0)));
+        assert!(pts.iter().all(|&p| !keep(p, 0.0)));
+        // Nested: a point kept at a lower weight is kept at every higher weight.
+        assert!(pts.iter().all(|&p| !keep(p, 0.3) || keep(p, 0.6)));
     }
 
     #[test]

@@ -36,7 +36,7 @@ Both produce the same node layout and use the same screen-space-error selection 
 - LAS point formats 6–10, and LAZ/E57 colour and extra-byte fields beyond RGB and intensity.
 - Streaming LAZ (it is buffered, not streamed).
 - Out-of-core preprocessing: `partition_file` streams LAS, LAZ, PTS or XYZ input twice (bounds, then scatter) into grid-bucket files on disk. `Partition::states` then builds one bucket's octree at a time and writes it to a chunk store, so only one bucket is in memory during the build. Buckets must fit in memory, and over-full buckets are not split again. E57 is not streamed.
-- Occlusion culling and seamless LOD transitions. Sprites are per-vertex quads, not GPU instancing.
+- Occlusion culling. Seamless transitions are a screen-door dither: the octree splits weight across the band and `pointcloud_scene` draws by position hash. The k-d tree has no cross-fade. Sprites are per-vertex quads, not GPU instancing.
 - A quadtree (2D only, not relevant to 3D clouds).
 
 Tracked in [TODO.md](../../TODO.md) under Phase 1.

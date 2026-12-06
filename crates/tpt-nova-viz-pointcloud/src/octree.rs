@@ -223,17 +223,25 @@ pub(crate) fn select_nodes(
     let mut out = Vec::new();
     if let Some(root) = root {
         let frustum = view.frustum();
-        select_rec(nodes, root, view, &frustum, settings, &mut out);
+        select_rec(nodes, root, view, &frustum, settings, 1.0, &mut out);
     }
     out
 }
 
+/// Walks the tree and records the nodes to draw.
+///
+/// `carry` is the share of this subtree's detail that belongs to this level, from 0 to 1. A
+/// node inside the transition band (error between the budget and twice the budget) is drawn
+/// with `carry * w` and its children share the rest, `carry * (1 - w)`, where `w` is its
+/// [`detail_weight`]. So the weights of the drawn nodes along any path sum to `carry`, and a
+/// renderer that draws each node at its weight cross-fades between levels without a gap.
 fn select_rec(
     nodes: &[OctreeNode],
     idx: usize,
     view: &ViewParams,
     frustum: &tpt_nova_viz_core::Frustum,
     settings: LodSettings,
+    carry: f32,
     out: &mut Vec<LodSelection>,
 ) {
     let node = &nodes[idx];
@@ -246,16 +254,36 @@ fn select_rec(
     } else {
         node.bounds.diagonal() * view.pixels_per_unit(dist)
     };
-    if node.is_leaf() || err <= settings.max_screen_error_px {
+    let w = detail_weight(err, settings.max_screen_error_px);
+    if node.is_leaf() || w >= 1.0 {
         out.push(LodSelection {
             node: idx,
             screen_error_px: err,
-            detail_weight: detail_weight(err, settings.max_screen_error_px),
+            detail_weight: carry,
         });
         return;
     }
+    if w <= 0.0 {
+        for &child in &node.children {
+            select_rec(nodes, child, view, frustum, settings, carry, out);
+        }
+        return;
+    }
+    out.push(LodSelection {
+        node: idx,
+        screen_error_px: err,
+        detail_weight: carry * w,
+    });
     for &child in &node.children {
-        select_rec(nodes, child, view, frustum, settings, out);
+        select_rec(
+            nodes,
+            child,
+            view,
+            frustum,
+            settings,
+            carry * (1.0 - w),
+            out,
+        );
     }
 }
 
@@ -395,7 +423,13 @@ mod tests {
         );
         for s in &far {
             assert!(
-                s.screen_error_px <= settings.max_screen_error_px || tree.nodes()[s.node].is_leaf()
+                s.detail_weight <= 1.0 && s.detail_weight >= 0.0,
+                "weight out of range: {}",
+                s.detail_weight
+            );
+            assert!(
+                s.screen_error_px <= 2.0 * settings.max_screen_error_px
+                    || tree.nodes()[s.node].is_leaf()
             );
         }
     }
@@ -414,6 +448,65 @@ mod tests {
         };
         assert!(tree.select(&vp, LodSettings::default()).is_empty());
         assert!(!Frustum::from_view_proj(vp.view_proj).contains_point(DVec3::ZERO));
+    }
+
+    #[test]
+    fn transition_band_shares_weight_with_children() {
+        let pts: Vec<Point> = (0..4000)
+            .map(|i| {
+                Point::at(DVec3::new(
+                    (i % 64) as f64,
+                    ((i / 64) % 64) as f64,
+                    (i / 4096) as f64,
+                ))
+            })
+            .collect();
+        let tree = Octree::build(pts, 16, 10).unwrap();
+        let settings = LodSettings::default();
+        let view_at = |eye: DVec3| ViewParams {
+            eye,
+            view_proj: DMat4::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e5)
+                * DMat4::look_at_rh(eye, DVec3::new(32.0, 32.0, 0.0), DVec3::Y),
+            fov_y: 60f64.to_radians(),
+            viewport_height_px: 800.0,
+        };
+        // Sweep the eye distance geometrically until a non-leaf node lands strictly inside the band.
+        let (sel, band) = (0..800)
+            .find_map(|k| {
+                let sel = tree.select(
+                    &view_at(DVec3::new(32.0, 32.0, 40.0 + k as f64 * 4.0)),
+                    settings,
+                );
+                sel.iter()
+                    .find(|s| {
+                        s.detail_weight > 0.0
+                            && s.detail_weight < 1.0
+                            && !tree.nodes()[s.node].is_leaf()
+                    })
+                    .copied()
+                    .map(|band| (sel.clone(), band))
+            })
+            .expect("no node fell in the transition band");
+        // Each strict descendant of the band node carries at most the remainder of its weight.
+        // (Siblings each get the same share, so the bound is per path, not a sum over nodes.)
+        let remainder = 1.0 - band.detail_weight;
+        let mut stack = tree.nodes()[band.node].children.clone();
+        let mut drawn_below = 0;
+        while let Some(c) = stack.pop() {
+            if let Some(s) = sel.iter().find(|s| s.node == c) {
+                drawn_below += 1;
+                assert!(
+                    s.detail_weight <= remainder + 1e-5,
+                    "child weight {} exceeds remainder {remainder}",
+                    s.detail_weight
+                );
+            }
+            stack.extend(tree.nodes()[c].children.iter().copied());
+        }
+        assert!(
+            drawn_below > 0,
+            "no descendants of the band node were drawn"
+        );
     }
 
     #[test]
