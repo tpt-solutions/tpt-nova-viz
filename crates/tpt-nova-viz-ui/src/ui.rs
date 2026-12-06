@@ -36,6 +36,12 @@ pub fn viewer_ui(ui: &mut Ui, state: &mut ViewerState, texture: Option<TextureId
                     ui.add(Slider::new(&mut state.point_size, POINT_SIZE_RANGE).suffix(" px"));
                 }
             }
+            ui.separator();
+            ui.label("Save viewport as");
+            ui.text_edit_singleline(&mut state.export_path);
+            if ui.button("Export image").clicked() {
+                state.export_requested = true;
+            }
         });
 
     let mut viewport = Vec2::ZERO;

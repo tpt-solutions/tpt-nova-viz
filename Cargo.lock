@@ -2608,6 +2608,7 @@ dependencies = [
  "egui-winit",
  "pollster",
  "tpt-nova-viz-core",
+ "tpt-nova-viz-export",
  "tpt-nova-viz-render",
  "tpt-nova-viz-volume",
  "wgpu",

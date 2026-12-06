@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The window and frame loop: winit events, the wgpu surface, and one egui frame per redraw.
+use crate::export::start_export;
 use crate::load::PendingLoad;
 use crate::scene::{
     camera, demo_scene, phantom, volume_camera, volume_options, ViewMode, ViewerState,
@@ -7,6 +8,7 @@ use crate::scene::{
 use crate::ui::viewer_ui;
 use std::error::Error;
 use std::sync::Arc;
+use tpt_nova_viz_export::ExportHandle;
 use tpt_nova_viz_render::{GpuRenderer, RenderTarget};
 use tpt_nova_viz_volume::{GpuVolume, TransferFunction};
 use winit::application::ApplicationHandler;
@@ -75,6 +77,8 @@ struct Gfx {
     texture_id: egui::TextureId,
     /// A DICOM series being read on a worker thread, if one is running.
     loading: Option<PendingLoad>,
+    /// An image being written on a worker thread, if one is running.
+    export: Option<ExportHandle>,
 }
 
 impl Gfx {
@@ -162,7 +166,37 @@ impl Gfx {
             egui_renderer,
             texture_id,
             loading: None,
+            export: None,
         })
+    }
+
+    /// Saves the viewport when the Export button was pressed, and reports a finished export. The
+    /// viewport is read back here, which waits for this frame's draw; the encode and write run
+    /// on a worker thread.
+    fn update_export(&mut self, state: &mut ViewerState) {
+        if state.export_requested {
+            state.export_requested = false;
+            if self.export.is_some() {
+                state.status = "An export is already running".into();
+            } else {
+                match start_export(&self.renderer, &self.target, &state.export_path) {
+                    Ok(handle) => {
+                        self.export = Some(handle);
+                        state.status = format!("Exporting to {} ...", state.export_path.trim());
+                    }
+                    Err(err) => state.status = format!("Export failed: {err}"),
+                }
+            }
+        }
+        let finished = self.export.as_ref().and_then(ExportHandle::try_result);
+        let Some(result) = finished else {
+            return;
+        };
+        self.export = None;
+        state.status = match result {
+            Ok(path) => format!("Saved {}", path.display()),
+            Err(err) => format!("Export failed: {err}"),
+        };
     }
 
     /// Starts a background read when the Load button was pressed, and takes the result of a
@@ -264,6 +298,7 @@ impl Gfx {
                 &volume_options(state),
             )?,
         }
+        self.update_export(state);
 
         for (id, deltas) in &textures_delta.set {
             for delta in deltas {

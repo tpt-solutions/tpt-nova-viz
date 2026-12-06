@@ -7,6 +7,7 @@
 //!
 //! Set `TPT_VIEWER_FRAMES` to a number of frames to exit after that many, for smoke tests.
 mod app;
+mod export;
 mod load;
 mod scene;
 mod ui;

@@ -48,8 +48,12 @@ pub struct ViewerState {
     pub dicom_path: String,
     /// Set by the Load button; the frame loop does the load and clears it.
     pub load_requested: bool,
-    /// Result of the last load, or why it failed.
+    /// Result of the last load or export, or why it failed.
     pub status: String,
+    /// File the viewport is saved to. The extension picks PNG or JPEG.
+    pub export_path: String,
+    /// Set by the Export button; the frame loop does the export and clears it.
+    pub export_requested: bool,
 }
 
 impl Default for ViewerState {
@@ -62,6 +66,8 @@ impl Default for ViewerState {
             dicom_path: String::new(),
             load_requested: false,
             status: String::new(),
+            export_path: "tpt-nova-viz.png".to_owned(),
+            export_requested: false,
         }
     }
 }
