@@ -421,3 +421,34 @@ fn pbr_is_not_the_same_as_lambert() {
         .unwrap();
     assert_ne!(lambert.pixels, pbr.pixels);
 }
+
+#[test]
+fn render_into_a_target_draws_the_same_frame_as_render() {
+    let Some(mut r) = renderer() else { return };
+    let mut s = scene(BG);
+    s.points.push(ScenePoint {
+        position: DVec3::ZERO,
+        color: [255, 0, 0, 255],
+        size: 3.0,
+    });
+    s.lines.push(SceneLine {
+        a: DVec3::new(-1.0, 1.0, 0.0),
+        b: DVec3::new(1.0, 1.0, 0.0),
+        color: [0, 255, 0, 255],
+    });
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let expected = r.render(&s, &cam, 48, 40).unwrap();
+
+    let target = r.create_render_target(48, 40).unwrap();
+    assert_eq!((target.width(), target.height()), (48, 40));
+    r.render_into(&target, &s, &[], &cam);
+    let actual = r.read_target(&target).unwrap();
+    assert_eq!(actual.pixels, expected.pixels);
+    assert!(!count_not(&actual, BG).is_empty());
+}
+
+#[test]
+fn zero_sized_render_target_is_rejected() {
+    let Some(r) = renderer() else { return };
+    assert!(r.create_render_target(0, 8).is_err());
+}

@@ -11,6 +11,7 @@ members = [
     "crates/tpt-nova-viz-camera",
     "crates/tpt-nova-viz-export",
     "crates/tpt-nova-viz-render",
+    "crates/tpt-nova-viz-ui",
 ]
 
 [workspace.package]
@@ -47,3 +48,7 @@ e57 = "0.11"
 wgpu = "30"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.3"
+egui = "0.38"
+egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "links"] }
+egui-wgpu = "0.38"
+winit = { version = "0.30", default-features = false, features = ["rwh_06"] }

@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "tpt-nova-viz-ui"
+description = "Desktop viewer for tpt-nova-viz: a wgpu viewport drawn inside an egui window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+tpt-nova-viz-core.workspace = true
+tpt-nova-viz-render.workspace = true
+egui.workspace = true
+egui-winit.workspace = true
+egui-wgpu.workspace = true
+winit.workspace = true
+wgpu.workspace = true
+pollster.workspace = true
+
+[[bin]]
+name = "tpt-nova-viz-viewer"
+path = "src/main.rs"

@@ -201,7 +201,9 @@ impl Target {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: TARGET_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let depth = device.create_texture(&wgpu::TextureDescriptor {
@@ -269,6 +271,12 @@ impl GpuRenderer {
             .await
             .map_err(|e| gpu_err("device request failed", e))?;
 
+        Ok(Self::from_device(device, queue, adapter_name))
+    }
+
+    /// Builds the pipelines on a device the caller created. Use this to share the device with
+    /// other passes, such as a UI that samples the rendered frame.
+    pub fn from_device(device: wgpu::Device, queue: wgpu::Queue, adapter_name: String) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("render-shader"),
             source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -329,7 +337,7 @@ impl GpuRenderer {
         );
 
         let volume = crate::raycast::VolumePipeline::new(&device);
-        Ok(GpuRenderer {
+        GpuRenderer {
             device,
             queue,
             adapter_name,
@@ -341,7 +349,7 @@ impl GpuRenderer {
             volume,
             target: None,
             cache: PointCache::new(DEFAULT_POINT_BUDGET_BYTES),
-        })
+        }
     }
 
     /// Copies `texture` (an `Rgba8Unorm` render target, `width` x `height`) to the CPU. The
@@ -465,19 +473,79 @@ impl GpuRenderer {
         width: u32,
         height: u32,
     ) -> VizResult<RgbaImage> {
-        if width == 0 || height == 0 {
-            return Err(VizError::InvalidArgument(
-                "render size must be non-zero".into(),
-            ));
-        }
-        if self
-            .target
-            .as_ref()
-            .is_none_or(|t| t.width != width || t.height != height)
-        {
-            self.target = Some(Target::new(&self.device, width, height));
-        }
+        let target = self.take_target(width, height)?;
+        let mut encoder = self.new_encoder();
+        self.record_frame(&mut encoder, &target, scene, chunks, view);
+        let image = self.read_back(encoder, &target.color, width, height);
+        self.target = Some(target);
+        image
+    }
 
+    /// Draws `scene` and `chunks` into `target` and submits the work, without copying the frame
+    /// to the CPU. Keys follow [`GpuRenderer::render_with_chunks`]. The frame is drawn at the
+    /// target's size, and a later pass on the same device can sample [`RenderTarget::color_view`].
+    pub fn render_into(
+        &mut self,
+        target: &RenderTarget,
+        scene: &Scene,
+        chunks: &[(ChunkKey, &[ScenePoint])],
+        view: &ViewParams,
+    ) {
+        let mut encoder = self.new_encoder();
+        self.record_frame(&mut encoder, &target.0, scene, chunks, view);
+        self.queue.submit(Some(encoder.finish()));
+    }
+
+    /// Copies a target's colour texture to the CPU. Use it to check a frame drawn by
+    /// [`GpuRenderer::render_into`].
+    pub fn read_target(&self, target: &RenderTarget) -> VizResult<RgbaImage> {
+        let encoder = self.new_encoder();
+        self.read_back(encoder, &target.0.color, target.0.width, target.0.height)
+    }
+
+    /// Makes a colour and depth target of the given size for [`GpuRenderer::render_into`].
+    pub fn create_render_target(&self, width: u32, height: u32) -> VizResult<RenderTarget> {
+        check_size(width, height)?;
+        Ok(RenderTarget(Target::new(&self.device, width, height)))
+    }
+
+    /// The device the renderer draws on. Other passes can share it.
+    pub fn device(&self) -> &wgpu::Device {
+        &self.device
+    }
+
+    /// The queue the renderer submits to.
+    pub fn queue(&self) -> &wgpu::Queue {
+        &self.queue
+    }
+
+    fn new_encoder(&self) -> wgpu::CommandEncoder {
+        self.device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("render-encoder"),
+            })
+    }
+
+    /// Takes the cached offscreen target when it has the requested size, and makes a new one
+    /// otherwise. The caller stores it back in `self.target`.
+    fn take_target(&mut self, width: u32, height: u32) -> VizResult<Target> {
+        check_size(width, height)?;
+        Ok(match self.target.take() {
+            Some(t) if t.width == width && t.height == height => t,
+            _ => Target::new(&self.device, width, height),
+        })
+    }
+
+    /// Records the upload of new chunks and the scene pass into `encoder`, drawing into
+    /// `target`. Chunks not drawn this frame are evicted from the cache afterwards.
+    fn record_frame(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &Target,
+        scene: &Scene,
+        chunks: &[(ChunkKey, &[ScenePoint])],
+        view: &ViewParams,
+    ) {
         // Upload new chunks and mark every chunk used this frame.
         self.cache.tick += 1;
         let tick = self.cache.tick;
@@ -492,14 +560,13 @@ impl GpuRenderer {
             }
         }
 
-        let target = self.target.as_ref().expect("target was just created");
         let depth_fix = DMat4::from_cols(
             DVec4::X,
             DVec4::Y,
             DVec4::new(0.0, 0.0, 0.5, 0.0),
             DVec4::new(0.0, 0.0, 0.5, 1.0),
         );
-        let viewport = [width as f32, height as f32, 0.0, 0.0];
+        let viewport = [target.width as f32, target.height as f32, 0.0, 0.0];
         let eye = view.eye;
         // Maps positions given relative to `offset` to clip space. Vertices are stored relative
         // to a world point (the eye for the scene, the chunk origin for chunks), so `offset` is
@@ -612,11 +679,6 @@ impl GpuRenderer {
             }
         }
 
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("render-encoder"),
-            });
         {
             let bg = scene.background.map(|v| f64::from(v) / 255.0);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -680,10 +742,38 @@ impl GpuRenderer {
                 }
             }
         }
-        let image = self.read_back(encoder, &target.color, width, height);
         self.cache.evict(Some(tick));
-        image
     }
+}
+
+/// An offscreen colour and depth target for [`GpuRenderer::render_into`]. The colour texture is
+/// `Rgba8Unorm` and can be sampled by passes on the same device.
+pub struct RenderTarget(Target);
+
+impl RenderTarget {
+    /// Width in pixels.
+    pub fn width(&self) -> u32 {
+        self.0.width
+    }
+
+    /// Height in pixels.
+    pub fn height(&self) -> u32 {
+        self.0.height
+    }
+
+    /// The colour view. Bind it to show the frame in another pass.
+    pub fn color_view(&self) -> &wgpu::TextureView {
+        &self.0.color_view
+    }
+}
+
+fn check_size(width: u32, height: u32) -> VizResult<()> {
+    if width == 0 || height == 0 {
+        return Err(VizError::InvalidArgument(
+            "render size must be non-zero".into(),
+        ));
+    }
+    Ok(())
 }
 
 /// Identifies a point chunk in the GPU cache. See [`GpuRenderer::render_with_chunks`].
