@@ -6,16 +6,7 @@ use tpt_nova_viz_render::{GpuRenderer, Scene, SceneLine, ScenePoint, SceneTriang
 const BG: [u8; 4] = [10, 20, 30, 255];
 
 fn renderer() -> Option<GpuRenderer> {
-    match GpuRenderer::new() {
-        Ok(r) => {
-            eprintln!("GPU adapter: {}", r.adapter_name());
-            Some(r)
-        }
-        Err(e) => {
-            eprintln!("skipping GPU test: {e}");
-            None
-        }
-    }
+    tpt_nova_viz_render::gpu_for_test("render gpu test")
 }
 
 /// A perspective camera at `eye` looking at `target`, with GL-style projection like the

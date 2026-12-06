@@ -17,7 +17,9 @@ Headless GPU rendering for [tpt-nova-viz](../../README.md), built on wgpu 30.
 cargo test -p tpt-nova-viz-render
 ```
 
-The tests need a GPU adapter. Without one each test prints a notice to stderr and returns early, so it passes without checking anything. Run with `-- --nocapture` to see which adapter was used.
+The tests need a GPU adapter. Without one each test prints `SKIPPED <test>` to stderr and returns early, so it passes without checking anything. On a machine with a GPU, set `TPT_GPU_REQUIRED=1` to turn a missing adapter into a failure. Run with `-- --nocapture` to see which adapter was used.
+
+GPU-less CI runners leave the variable unset, so their GPU tests skip. The GPU tests therefore have to be run on a GPU machine to count as checked.
 
 ## Not yet implemented
 

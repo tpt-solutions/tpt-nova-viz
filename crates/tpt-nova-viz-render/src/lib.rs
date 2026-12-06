@@ -18,6 +18,27 @@
 mod gpu;
 mod raycast;
 
+/// Returns a renderer for a GPU test named `test`, or `None` when no adapter exists. The skip is
+/// printed, so it is visible in test output.
+///
+/// Set `TPT_GPU_REQUIRED=1` on a machine that has a GPU to make a missing adapter a failure
+/// instead. GPU-less CI runners leave it unset, so their GPU tests skip.
+pub fn gpu_for_test(test: &str) -> Option<GpuRenderer> {
+    match GpuRenderer::new() {
+        Ok(r) => {
+            eprintln!("{test}: GPU adapter {}", r.adapter_name());
+            Some(r)
+        }
+        Err(e) => {
+            if std::env::var("TPT_GPU_REQUIRED").is_ok_and(|v| v == "1") {
+                panic!("{test}: TPT_GPU_REQUIRED=1 but no GPU adapter: {e}");
+            }
+            eprintln!("SKIPPED {test}: no GPU adapter ({e})");
+            None
+        }
+    }
+}
+
 pub use gpu::{
     CacheStats, ChunkKey, GpuRenderer, Scene, SceneLine, ScenePoint, SceneTriangle, TARGET_FORMAT,
 };

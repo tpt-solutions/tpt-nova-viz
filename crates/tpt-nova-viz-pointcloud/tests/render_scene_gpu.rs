@@ -10,15 +10,14 @@ use tpt_nova_viz_pointcloud::{
     ChunkStreamer, ColorMode, LodSettings, Octree, Point, PointCloud, PointCloudSource,
     StreamState,
 };
-use tpt_nova_viz_render::{GpuRenderer, Scene, ScenePoint, SceneTriangle};
+use tpt_nova_viz_render::{Scene, ScenePoint, SceneTriangle};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
 #[test]
 fn streamed_cloud_draws_its_colour_on_the_gpu() {
-    let Ok(mut renderer) = GpuRenderer::new() else {
-        eprintln!("no GPU adapter; skipping");
+    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("streamed cloud GPU test") else {
         return;
     };
 
@@ -132,8 +131,7 @@ fn view_from(eye: DVec3) -> ViewParams {
 
 #[test]
 fn cached_chunks_draw_the_same_frame_as_the_scene_and_are_reused() {
-    let Ok(mut renderer) = GpuRenderer::new() else {
-        eprintln!("no GPU adapter; skipping");
+    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("cached chunk GPU test") else {
         return;
     };
     let mut world = cached_world();
@@ -173,8 +171,7 @@ fn cached_chunks_draw_the_same_frame_as_the_scene_and_are_reused() {
 
 #[test]
 fn culled_nodes_leave_the_gpu_frame_unchanged() {
-    let Ok(mut renderer) = GpuRenderer::new() else {
-        eprintln!("no GPU adapter; skipping");
+    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("culled frame GPU test") else {
         return;
     };
     let mut world = cached_world();

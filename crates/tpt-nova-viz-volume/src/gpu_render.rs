@@ -75,12 +75,8 @@ mod tests {
 
     #[test]
     fn gpu_matches_the_cpu_reference_on_a_sphere() {
-        let mut gpu = match GpuRenderer::new() {
-            Ok(g) => g,
-            Err(e) => {
-                eprintln!("skipping GPU DVR comparison: {e}");
-                return;
-            }
+        let Some(mut gpu) = tpt_nova_viz_render::gpu_for_test("gpu DVR comparison") else {
+            return;
         };
         let volume = sphere();
         let tf = TransferFunction::default();

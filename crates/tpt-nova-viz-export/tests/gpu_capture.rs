@@ -2,16 +2,12 @@
 //! GPU frame export. Skips (with a notice) on a machine without a GPU adapter.
 use tpt_nova_viz_core::{DMat4, DVec3, ViewParams};
 use tpt_nova_viz_export::export_gpu_frame;
-use tpt_nova_viz_render::{GpuRenderer, Scene, ScenePoint};
+use tpt_nova_viz_render::{Scene, ScenePoint};
 
 #[test]
 fn gpu_frame_is_written_as_png() {
-    let mut renderer = match GpuRenderer::new() {
-        Ok(r) => r,
-        Err(e) => {
-            eprintln!("skipping GPU export test: {e}");
-            return;
-        }
+    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("gpu export test") else {
+        return;
     };
     let eye = DVec3::new(0.0, 0.0, 5.0);
     let view = ViewParams {

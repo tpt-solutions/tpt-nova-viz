@@ -4,13 +4,7 @@ use tpt_nova_viz_core::DVec3;
 use tpt_nova_viz_render::{GpuRenderer, RayView, RaycastParams};
 
 fn renderer() -> Option<GpuRenderer> {
-    match GpuRenderer::new() {
-        Ok(r) => Some(r),
-        Err(e) => {
-            eprintln!("skipping GPU volume test: {e}");
-            None
-        }
-    }
+    tpt_nova_viz_render::gpu_for_test("volume gpu test")
 }
 
 /// An 8 x 8 x 8 cube of voxels with spacing 1 (world extent 0..8), all `value`.
