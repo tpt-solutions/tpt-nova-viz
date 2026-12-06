@@ -123,8 +123,12 @@ pub fn pointcloud_lod_system(world: &mut World) {
         return;
     };
     if let Some(streamer) = world.resource_mut::<ChunkStreamer>() {
+        // The point budget is shared, so each cloud may select an equal share of it.
+        let share = streamer.point_budget / streamer.clouds.len().max(1);
         for state in streamer.clouds.values_mut() {
-            state.selected = state.index.select(&view, state.settings);
+            state.selected = state
+                .index
+                .select_within_budget(&view, state.settings, share);
         }
     }
 }
@@ -197,4 +201,61 @@ pub fn pointcloud_cleanup_system(world: &mut World) {
         residency_snapshot(streamer)
     };
     write_loaded_chunks(world, snapshot);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ChunkStore, LodSettings, Octree, Point};
+    use tpt_nova_viz_core::DVec3;
+
+    #[test]
+    fn resident_points_stay_within_the_budget_for_a_near_view() {
+        let pts: Vec<Point> = (0..50_000)
+            .map(|i| {
+                let f = i as f64;
+                Point::at(DVec3::new(
+                    f.sin() * 100.0,
+                    (f * 0.7).cos() * 100.0,
+                    (f * 0.3).sin() * 100.0,
+                ))
+            })
+            .collect();
+        let octree = Octree::build(pts, 256, 14).unwrap();
+        let dir = std::env::temp_dir().join(format!("tpt-stream-budget-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = ChunkStore::open(dir.clone()).unwrap();
+
+        let mut world = World::new();
+        let entity = world.spawn();
+        let budget = 4_000;
+        let mut streamer = ChunkStreamer::new(budget, usize::MAX);
+        streamer.insert(
+            entity,
+            StreamState::new(octree, LodSettings::default(), store).unwrap(),
+        );
+        world.add_resource(streamer);
+
+        let eye = DVec3::new(0.0, 0.0, 400.0);
+        let proj = tpt_nova_viz_core::DMat4::perspective_rh_gl(60f64.to_radians(), 1.0, 0.1, 1e5);
+        world.add_resource(ViewParams {
+            eye,
+            view_proj: proj * tpt_nova_viz_core::DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y),
+            fov_y: 60f64.to_radians(),
+            viewport_height_px: 1000.0,
+        });
+
+        for _ in 0..3 {
+            pointcloud_lod_system(&mut world);
+            pointcloud_stream_system(&mut world);
+            pointcloud_cleanup_system(&mut world);
+        }
+        let resident = world.resource::<ChunkStreamer>().unwrap().resident_points();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(resident > 0, "nothing became resident");
+        assert!(
+            resident <= budget,
+            "resident {resident} over budget {budget}"
+        );
+    }
 }

@@ -6,6 +6,8 @@
 //! all of their points. A node is drawn once its projected size drops below the
 //! configured pixel error; otherwise its children are visited.
 use crate::{ChunkId, Point};
+use std::cmp::Ordering;
+use std::collections::BinaryHeap;
 use std::ops::Range;
 use tpt_nova_viz_core::{Aabb, DVec3, ViewParams, VizResult};
 
@@ -211,6 +213,28 @@ impl OctreeIndex {
     pub fn select(&self, view: &ViewParams, settings: LodSettings) -> Vec<LodSelection> {
         select_nodes(&self.nodes, self.root(), view, settings)
     }
+
+    /// Like [`OctreeIndex::select`], but refines only while the points the selection needs stay
+    /// within `budget`. Each node costs its [`OctreeIndex::representative_len`], which is what
+    /// the streamer makes resident. Nodes are refined largest screen error first, so the budget
+    /// goes to what is nearest and largest on screen. A node that would overrun the budget is
+    /// drawn as it is. The selected nodes partition the visible points, and every
+    /// `detail_weight` is 1, because the budget replaces the cross-fade.
+    pub fn select_within_budget(
+        &self,
+        view: &ViewParams,
+        settings: LodSettings,
+        budget: usize,
+    ) -> Vec<LodSelection> {
+        select_within_budget(
+            &self.nodes,
+            self.root(),
+            view,
+            settings,
+            budget,
+            self.max_points_per_chunk,
+        )
+    }
 }
 
 /// Screen-error LOD selection over any hierarchy of [`OctreeNode`]s (octree or k-d tree).
@@ -226,6 +250,107 @@ pub(crate) fn select_nodes(
         select_rec(nodes, root, view, &frustum, settings, 1.0, &mut out);
     }
     out
+}
+
+/// Budgeted selection over any hierarchy of [`OctreeNode`]s. `cap` is the points per chunk the
+/// representative subsets are cut to. See [`OctreeIndex::select_within_budget`].
+pub(crate) fn select_within_budget(
+    nodes: &[OctreeNode],
+    root: Option<usize>,
+    view: &ViewParams,
+    settings: LodSettings,
+    budget: usize,
+    cap: usize,
+) -> Vec<LodSelection> {
+    let Some(root) = root else {
+        return Vec::new();
+    };
+    let frustum = view.frustum();
+    let Some(root_err) = visible_error(nodes, root, view, &frustum) else {
+        return Vec::new();
+    };
+    let cost = |idx: usize| representative_len(&nodes[idx], cap);
+
+    let mut out = Vec::new();
+    let mut heap = BinaryHeap::new();
+    let mut spent = cost(root);
+    heap.push(Pending {
+        err: root_err,
+        node: root,
+    });
+    while let Some(Pending { err, node }) = heap.pop() {
+        let n = &nodes[node];
+        if !n.is_leaf() && err > settings.max_screen_error_px {
+            // Visible children replace this node if their points fit in the budget.
+            let kids: Vec<Pending> = n
+                .children
+                .iter()
+                .filter_map(|&c| {
+                    visible_error(nodes, c, view, &frustum).map(|err| Pending { err, node: c })
+                })
+                .collect();
+            let kids_cost: usize = kids.iter().map(|k| cost(k.node)).sum();
+            let next = spent - cost(node) + kids_cost;
+            if next <= budget {
+                spent = next;
+                heap.extend(kids);
+                continue;
+            }
+        }
+        out.push(LodSelection {
+            node,
+            screen_error_px: err,
+            detail_weight: 1.0,
+        });
+    }
+    out
+}
+
+/// Projected size of `node` in pixels, or `None` when it is outside the frustum.
+fn visible_error(
+    nodes: &[OctreeNode],
+    idx: usize,
+    view: &ViewParams,
+    frustum: &tpt_nova_viz_core::Frustum,
+) -> Option<f64> {
+    let node = &nodes[idx];
+    if !frustum.intersects_aabb(&node.bounds) {
+        return None;
+    }
+    let dist = distance_to_box(view.eye, &node.bounds);
+    Some(if dist <= 0.0 {
+        f64::INFINITY
+    } else {
+        node.bounds.diagonal() * view.pixels_per_unit(dist)
+    })
+}
+
+/// A frontier entry for budgeted selection. Larger error sorts first.
+struct Pending {
+    err: f64,
+    node: usize,
+}
+
+impl PartialEq for Pending {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other) == Ordering::Equal
+    }
+}
+
+impl Eq for Pending {}
+
+impl PartialOrd for Pending {
+    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for Pending {
+    fn cmp(&self, other: &Self) -> Ordering {
+        self.err
+            .total_cmp(&other.err)
+            .then_with(|| other.node.cmp(&self.node))
+    }
 }
 
 /// Walks the tree and records the nodes to draw.
@@ -432,6 +557,71 @@ mod tests {
                     || tree.nodes()[s.node].is_leaf()
             );
         }
+    }
+
+    /// A 20 000-point cloud within 100 units of the origin, and a camera looking at it from `eye`.
+    fn budget_cloud() -> Vec<Point> {
+        (0..20_000)
+            .map(|i| {
+                let f = i as f64;
+                Point::at(DVec3::new(
+                    f.sin() * 100.0,
+                    (f * 0.7).cos() * 100.0,
+                    (f * 0.3).sin() * 100.0,
+                ))
+            })
+            .collect()
+    }
+
+    fn looking_at_origin(eye: DVec3) -> ViewParams {
+        let proj = DMat4::perspective_rh_gl(60f64.to_radians(), 1.0, 0.1, 100_000.0);
+        let view = DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
+        ViewParams {
+            eye,
+            view_proj: proj * view,
+            fov_y: 60f64.to_radians(),
+            viewport_height_px: 1000.0,
+        }
+    }
+
+    #[test]
+    fn budgeted_selection_stays_within_budget_and_partitions_the_visible_points() {
+        let (index, _) = Octree::build(budget_cloud(), 256, 12).unwrap().into_parts();
+        let settings = LodSettings::default();
+        let view = looking_at_origin(DVec3::new(0.0, 0.0, 400.0));
+        let root = index.root().unwrap();
+        for budget in [1, 300, 1_000, 4_000, 20_000, usize::MAX] {
+            let sel = index.select_within_budget(&view, settings, budget);
+            let cost: usize = sel.iter().map(|s| index.representative_len(s.node)).sum();
+            // The root is always drawn, so it is the floor when the budget is smaller than it.
+            assert!(
+                cost <= budget.max(index.representative_len(root)),
+                "budget {budget}: cost {cost}"
+            );
+            // The whole cloud is in view, so the selected ranges tile it exactly once.
+            let mut ranges: Vec<_> = sel
+                .iter()
+                .map(|s| index.nodes()[s.node].range.clone())
+                .collect();
+            ranges.sort_by_key(|r| r.start);
+            let mut next = 0;
+            for r in &ranges {
+                assert_eq!(r.start, next, "budget {budget}: gap or overlap");
+                next = r.end;
+            }
+            assert_eq!(next, 20_000, "budget {budget}: points missing");
+            assert!(sel.iter().all(|s| s.detail_weight == 1.0));
+        }
+    }
+
+    #[test]
+    fn bigger_budgets_select_more_detail() {
+        let (index, _) = Octree::build(budget_cloud(), 256, 12).unwrap().into_parts();
+        let settings = LodSettings::default();
+        let view = looking_at_origin(DVec3::new(0.0, 0.0, 400.0));
+        let coarse = index.select_within_budget(&view, settings, 300).len();
+        let fine = index.select_within_budget(&view, settings, 20_000).len();
+        assert!(fine > coarse, "coarse={coarse} fine={fine}");
     }
 
     #[test]

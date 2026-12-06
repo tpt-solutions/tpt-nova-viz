@@ -25,9 +25,11 @@ Not yet measured: LAZ and E57 decode throughput.
 | 10 M | | | cached chunks | 109 ms | 9.2 | 72 ms | 2.5 M | 10 M |
 | 50 M | 16.5 s (3.0 M pts/s) | 90 s | immediate, 4 M cap | 267 ms | 3.7 | 205 ms | 2.1 M | 50 M |
 | 50 M | | | cached chunks | 150 ms | 6.7 | 110 ms | 2.1 M | 50 M |
+| 50 M | 15.9 s (3.1 M pts/s) | 102 s | immediate, 8 M budget | 380 ms | 2.6 | 242 ms | 2.6 M | 8.0 M |
+| 50 M | | | cached chunks, 8 M budget | 156 ms | 6.4 | 91 ms | 2.6 M | 8.0 M |
 
 Changes that the run exposed and that are in this snapshot: vertex uploads over the device's 256 MiB buffer limit used to panic, and are now split. Sprites are instanced, which cut the immediate GPU time from about 1.5 s to 0.2 s at 10 M points. Points are sorted by position hash at load, and each node draws a screen-sized share of its points, so 10 M points drew 2.5 M instead of 10 M.
 
-Limits: the peak resident count is above the 8 M streaming budget at 50 M points. The LOD stops at 4096-point leaves at this distance, and eviction only touches nodes that are not selected. The timings are for one synthetic terrain and one orbit, not a dataset.
+The two `8 M budget` rows are the current code. The LOD now refines a node only when the points the selection needs stay within the budget, so peak residency holds at the budget (8.0 M at 50 M points). The rows above them are from before that change, when residency reached the full 50 M. Frame rate paid for it: immediate fell from 3.7 to 2.6 FPS, and cached from 6.7 to 6.4 FPS. The stream stage took 93 ms per immediate frame, and the earlier run did not report that stage. The 10 M row was not re-run after the change. A refinement needs all visible children to fit, and each child can cost up to the 4096-point cap, so with a budget below about 33 000 points the root itself cannot be refined. Smaller nodes can still be refined under smaller budgets. The timings are for one synthetic terrain and one orbit, not a dataset.
 
 Measurement accuracy is checked by tests, not benchmarks: `crates/tpt-nova-viz-measure/tests/accuracy.rs` compares angles, areas, radii and mesh volumes with analytic values, both near the origin and 1,000 km away.
