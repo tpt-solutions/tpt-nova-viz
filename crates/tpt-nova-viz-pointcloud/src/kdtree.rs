@@ -138,6 +138,58 @@ mod tests {
             .collect()
     }
 
+    #[test]
+    fn transition_band_shares_weight_with_children() {
+        // Same cross-fade rule as the octree: a node in the band is drawn at its weight, and
+        // its descendants share only the remainder.
+        let pts: Vec<Point> = (0..4000)
+            .map(|i| {
+                Point::at(DVec3::new(
+                    (i % 64) as f64,
+                    ((i / 64) % 64) as f64,
+                    (i / 4096) as f64,
+                ))
+            })
+            .collect();
+        let tree = KdTree::build(pts, 16).unwrap();
+        let settings = LodSettings::default();
+        let view_at = |eye: DVec3| view_from(eye, DVec3::new(32.0, 32.0, 0.0));
+        let (sel, band) = (0..800)
+            .find_map(|k| {
+                let sel = tree.select(
+                    &view_at(DVec3::new(32.0, 32.0, 40.0 + k as f64 * 4.0)),
+                    settings,
+                );
+                sel.iter()
+                    .find(|s| {
+                        s.detail_weight > 0.0
+                            && s.detail_weight < 1.0
+                            && !tree.nodes()[s.node].is_leaf()
+                    })
+                    .copied()
+                    .map(|band| (sel.clone(), band))
+            })
+            .expect("no k-d node fell in the transition band");
+        let remainder = 1.0 - band.detail_weight;
+        let mut stack = tree.nodes()[band.node].children.clone();
+        let mut drawn_below = 0;
+        while let Some(c) = stack.pop() {
+            if let Some(s) = sel.iter().find(|s| s.node == c) {
+                drawn_below += 1;
+                assert!(
+                    s.detail_weight <= remainder + 1e-5,
+                    "child weight {} exceeds remainder {remainder}",
+                    s.detail_weight
+                );
+            }
+            stack.extend(tree.nodes()[c].children.iter().copied());
+        }
+        assert!(
+            drawn_below > 0,
+            "no descendants of the band node were drawn"
+        );
+    }
+
     fn view_from(eye: DVec3, target: DVec3) -> ViewParams {
         let proj = DMat4::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e4);
         let view = DMat4::look_at_rh(eye, target, DVec3::Y);
