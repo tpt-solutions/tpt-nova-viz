@@ -47,6 +47,39 @@ fn vs_main(v: VsIn) -> VsOut {
     return o;
 }
 
+// Instanced sprites: one instance per point. The square's six corners come from the vertex
+// index, so the GPU reads 32 bytes per sprite rather than 360.
+struct SpriteIn {
+    @location(0) position: vec3<f32>,
+    @location(1) size: f32,
+    @location(2) color: vec4<f32>,
+};
+
+const SQUARE: array<vec2<f32>, 6> = array<vec2<f32>, 6>(
+    vec2<f32>(-0.5, -0.5),
+    vec2<f32>(0.5, -0.5),
+    vec2<f32>(0.5, 0.5),
+    vec2<f32>(-0.5, -0.5),
+    vec2<f32>(0.5, 0.5),
+    vec2<f32>(-0.5, 0.5),
+);
+
+@vertex
+fn vs_sprite(@builtin(vertex_index) index: u32, s: SpriteIn) -> VsOut {
+    var o: VsOut;
+    let clip = u.view_proj * vec4<f32>(s.position, 1.0);
+    let corner = SQUARE[index % 6u];
+    let offset = corner * s.size * 2.0 / u.viewport.xy;
+    o.clip = vec4<f32>(clip.xy + offset * clip.w, clip.z, clip.w);
+    o.normal = vec3<f32>(0.0);
+    o.color = s.color;
+    o.corner = corner;
+    o.sprite = 1.0;
+    o.rel = s.position;
+    o.material = vec2<f32>(0.0);
+    return o;
+}
+
 @fragment
 fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
     // Point sprites are discs: drop fragments outside the inscribed circle of the square.

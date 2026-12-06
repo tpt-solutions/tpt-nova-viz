@@ -77,6 +77,28 @@ impl Shading {
     }
 }
 
+/// One sprite, drawn as an instance: the vertex shader expands it to a square of `size` pixels.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct SpriteInstance {
+    position: [f32; 3],
+    size: f32,
+    color: [f32; 4],
+}
+
+impl SpriteInstance {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 3] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32, 2 => Float32x4];
+
+    fn layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<SpriteInstance>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBUTES,
+        }
+    }
+}
+
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 struct Vertex {
@@ -120,15 +142,41 @@ fn unit_color(c: [u8; 4]) -> [f32; 4] {
     c.map(|v| f32::from(v) / 255.0)
 }
 
-fn vertex_buffer(device: &wgpu::Device, label: &str, verts: &[Vertex]) -> Option<wgpu::Buffer> {
-    (!verts.is_empty()).then(|| {
-        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some(label),
-            contents: bytemuck::cast_slice(verts),
-            usage: wgpu::BufferUsages::VERTEX,
-        })
-    })
+/// Items per upload piece: as many as fit in `max_bytes`, rounded down to a multiple of
+/// `granule` (and at least one granule).
+fn piece_len(max_bytes: u64, item_bytes: u64, granule: usize) -> usize {
+    let granule = granule.max(1);
+    (((max_bytes / item_bytes) as usize) / granule * granule).max(granule)
 }
+
+/// Uploads `items` as one or more buffers, each within `max_bytes`. Every piece holds a multiple
+/// of `granule` items, so primitives are never split. Returns each buffer with its item count.
+fn upload_pieces<T: Pod>(
+    device: &wgpu::Device,
+    label: &str,
+    items: &[T],
+    max_bytes: u64,
+    granule: usize,
+) -> Vec<(wgpu::Buffer, u32)> {
+    let per_piece = piece_len(max_bytes, std::mem::size_of::<T>() as u64, granule);
+    items
+        .chunks(per_piece)
+        .map(|piece| {
+            let buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some(label),
+                contents: bytemuck::cast_slice(piece),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            (buf, piece.len() as u32)
+        })
+        .collect()
+}
+
+/// Vertex data granule: triangles (3), lines (2) and sprite quads (6) all divide six.
+const VERTEX_GRANULE: usize = 6;
+
+/// Vertices per sprite: two triangles forming its square, generated in the shader.
+const SPRITE_VERTICES: u32 = 6;
 
 /// Colour and depth targets for one frame size.
 struct Target {
@@ -185,6 +233,7 @@ pub struct GpuRenderer {
     points: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     triangles: wgpu::RenderPipeline,
+    sprites: wgpu::RenderPipeline,
     pub(crate) volume: crate::raycast::VolumePipeline,
     target: Option<Target>,
     cache: PointCache,
@@ -267,6 +316,17 @@ impl GpuRenderer {
             wgpu::PrimitiveTopology::TriangleList,
             None,
         );
+        // Sprites are instanced: one instance per point, expanded to a square in `vs_sprite`.
+        let sprites = pipeline_with(
+            &device,
+            &shader,
+            &layout,
+            "render-sprites",
+            "vs_sprite",
+            SpriteInstance::layout(),
+            wgpu::PrimitiveTopology::TriangleList,
+            None,
+        );
 
         let volume = crate::raycast::VolumePipeline::new(&device);
         Ok(GpuRenderer {
@@ -277,6 +337,7 @@ impl GpuRenderer {
             points,
             lines,
             triangles,
+            sprites,
             volume,
             target: None,
             cache: PointCache::new(DEFAULT_POINT_BUDGET_BYTES),
@@ -511,11 +572,36 @@ impl GpuRenderer {
             .collect();
         // One-pixel points use the point-list pipeline. Larger points become two triangles
         // each, expanded to their square in the vertex shader.
-        let (point_verts, sprite_verts) = point_vertices(&scene.points, eye);
-        let sprite_buf = vertex_buffer(&self.device, "render-sprite-verts", &sprite_verts);
-        let tri_buf = vertex_buffer(&self.device, "render-tri-verts", &tri_verts);
-        let line_buf = vertex_buffer(&self.device, "render-line-verts", &line_verts);
-        let point_buf = vertex_buffer(&self.device, "render-point-verts", &point_verts);
+        let (point_verts, sprite_insts) = point_vertices(&scene.points, eye);
+        let max_bytes = self.device.limits().max_buffer_size;
+        let sprite_bufs = upload_pieces(
+            &self.device,
+            "render-sprite-instances",
+            &sprite_insts,
+            max_bytes,
+            1,
+        );
+        let tri_bufs = upload_pieces(
+            &self.device,
+            "render-tri-verts",
+            &tri_verts,
+            max_bytes,
+            VERTEX_GRANULE,
+        );
+        let line_bufs = upload_pieces(
+            &self.device,
+            "render-line-verts",
+            &line_verts,
+            max_bytes,
+            VERTEX_GRANULE,
+        );
+        let point_bufs = upload_pieces(
+            &self.device,
+            "render-point-verts",
+            &point_verts,
+            max_bytes,
+            VERTEX_GRANULE,
+        );
 
         // Cached chunks: one uniform per chunk, offset from the eye to the chunk origin.
         let mut chunk_binds: Vec<(wgpu::BindGroup, &CachedChunk)> = Vec::new();
@@ -561,32 +647,36 @@ impl GpuRenderer {
                 timestamp_writes: None,
                 multiview_mask: None,
             });
-            let draws = [
-                (&self.triangles, tri_buf.as_ref(), tri_verts.len()),
-                (&self.triangles, sprite_buf.as_ref(), sprite_verts.len()),
-                (&self.lines, line_buf.as_ref(), line_verts.len()),
-                (&self.points, point_buf.as_ref(), point_verts.len()),
+            let scene_draws = [
+                (&self.triangles, &tri_bufs),
+                (&self.lines, &line_bufs),
+                (&self.points, &point_bufs),
             ];
-            for (pipeline, buf, count) in draws {
-                if let Some(buf) = buf {
-                    pass.set_pipeline(pipeline);
-                    pass.set_bind_group(0, &scene_bind, &[]);
+            for (pipeline, pieces) in scene_draws {
+                pass.set_pipeline(pipeline);
+                pass.set_bind_group(0, &scene_bind, &[]);
+                for (buf, count) in pieces {
                     pass.set_vertex_buffer(0, buf.slice(..));
-                    pass.draw(0..count as u32, 0..1);
+                    pass.draw(0..*count, 0..1);
                 }
             }
+            pass.set_pipeline(&self.sprites);
+            pass.set_bind_group(0, &scene_bind, &[]);
+            for (buf, count) in &sprite_bufs {
+                pass.set_vertex_buffer(0, buf.slice(..));
+                pass.draw(0..SPRITE_VERTICES, 0..*count);
+            }
             for (bind, chunk) in &chunk_binds {
-                if let Some((buf, count)) = &chunk.points {
-                    pass.set_pipeline(&self.points);
-                    pass.set_bind_group(0, bind, &[]);
+                pass.set_bind_group(0, bind, &[]);
+                pass.set_pipeline(&self.points);
+                for (buf, count) in &chunk.points {
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..*count, 0..1);
                 }
-                if let Some((buf, count)) = &chunk.sprites {
-                    pass.set_pipeline(&self.triangles);
-                    pass.set_bind_group(0, bind, &[]);
+                pass.set_pipeline(&self.sprites);
+                for (buf, count) in &chunk.sprites {
                     pass.set_vertex_buffer(0, buf.slice(..));
-                    pass.draw(0..*count, 0..1);
+                    pass.draw(0..SPRITE_VERTICES, 0..*count);
                 }
             }
         }
@@ -617,8 +707,9 @@ pub struct CacheStats {
 /// when the eye moves.
 struct CachedChunk {
     origin: DVec3,
-    points: Option<(wgpu::Buffer, u32)>,
-    sprites: Option<(wgpu::Buffer, u32)>,
+    points: Vec<(wgpu::Buffer, u32)>,
+    /// Sprite instances: one per sprite, each drawn as a six-vertex quad.
+    sprites: Vec<(wgpu::Buffer, u32)>,
     bytes: u64,
     last_used: u64,
 }
@@ -681,8 +772,9 @@ fn choose_evictions(
     out
 }
 
-/// Vertices for one-pixel points and for sprites, positioned relative to `origin`.
-fn point_vertices(points: &[ScenePoint], origin: DVec3) -> (Vec<Vertex>, Vec<Vertex>) {
+/// Vertices for one-pixel points, and instances for larger sprites, positioned relative to
+/// `origin`.
+fn point_vertices(points: &[ScenePoint], origin: DVec3) -> (Vec<Vertex>, Vec<SpriteInstance>) {
     let zero = [0.0f32; 3];
     let rel = |p: DVec3| (p - origin).as_vec3().to_array();
     let small = points
@@ -700,29 +792,13 @@ fn point_vertices(points: &[ScenePoint], origin: DVec3) -> (Vec<Vertex>, Vec<Ver
     let sprites = points
         .iter()
         .filter(|p| p.size > 1.0)
-        .flat_map(|p| sprite_quad(rel(p.position), unit_color(p.color), p.size))
+        .map(|p| SpriteInstance {
+            position: rel(p.position),
+            size: p.size,
+            color: unit_color(p.color),
+        })
         .collect();
     (small, sprites)
-}
-
-/// Two triangles covering a sprite's square, expanded in the vertex shader.
-fn sprite_quad(position: [f32; 3], color: [f32; 4], size: f32) -> [Vertex; 6] {
-    const SQUARE: [[f32; 2]; 6] = [
-        [-0.5, -0.5],
-        [0.5, -0.5],
-        [0.5, 0.5],
-        [-0.5, -0.5],
-        [0.5, 0.5],
-        [-0.5, 0.5],
-    ];
-    SQUARE.map(|corner| Vertex {
-        position,
-        normal: [0.0; 3],
-        color,
-        corner,
-        size,
-        material: [0.0; 2],
-    })
 }
 
 /// Builds the vertex buffers for one chunk. Its origin is the centre of its bounds.
@@ -737,13 +813,19 @@ fn build_chunk(device: &wgpu::Device, points: &[ScenePoint], tick: u64) -> Cache
         (lo + hi) * 0.5
     };
     let (small, sprites) = point_vertices(points, origin);
-    let bytes = ((small.len() + sprites.len()) * std::mem::size_of::<Vertex>()) as u64;
+    let bytes = (small.len() * std::mem::size_of::<Vertex>()
+        + sprites.len() * std::mem::size_of::<SpriteInstance>()) as u64;
+    let max_bytes = device.limits().max_buffer_size;
     CachedChunk {
         origin,
-        points: vertex_buffer(device, "render-chunk-points", &small)
-            .map(|b| (b, small.len() as u32)),
-        sprites: vertex_buffer(device, "render-chunk-sprites", &sprites)
-            .map(|b| (b, sprites.len() as u32)),
+        points: upload_pieces(
+            device,
+            "render-chunk-points",
+            &small,
+            max_bytes,
+            VERTEX_GRANULE,
+        ),
+        sprites: upload_pieces(device, "render-chunk-sprites", &sprites, max_bytes, 1),
         bytes,
         last_used: tick,
     }
@@ -757,13 +839,37 @@ fn pipeline(
     topology: wgpu::PrimitiveTopology,
     cull_mode: Option<wgpu::Face>,
 ) -> wgpu::RenderPipeline {
+    pipeline_with(
+        device,
+        shader,
+        layout,
+        label,
+        "vs_main",
+        Vertex::layout(),
+        topology,
+        cull_mode,
+    )
+}
+
+/// A pipeline with the given vertex entry point and vertex buffer layout.
+#[allow(clippy::too_many_arguments)]
+fn pipeline_with(
+    device: &wgpu::Device,
+    shader: &wgpu::ShaderModule,
+    layout: &wgpu::PipelineLayout,
+    label: &str,
+    vertex_entry: &str,
+    vertex_buffer: wgpu::VertexBufferLayout<'_>,
+    topology: wgpu::PrimitiveTopology,
+    cull_mode: Option<wgpu::Face>,
+) -> wgpu::RenderPipeline {
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
             module: shader,
-            entry_point: Some("vs_main"),
-            buffers: &[Some(Vertex::layout())],
+            entry_point: Some(vertex_entry),
+            buffers: &[Some(vertex_buffer)],
             compilation_options: wgpu::PipelineCompilationOptions::default(),
         },
         fragment: Some(wgpu::FragmentState {
@@ -819,5 +925,27 @@ mod cache_tests {
     fn nothing_is_evicted_within_budget() {
         let entries = [(1, 100, 1)];
         assert!(choose_evictions(&entries, 100, 100, None).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod piece_tests {
+    use super::*;
+
+    #[test]
+    fn pieces_fit_the_limit_and_hold_whole_primitives() {
+        // The default device limit is 256 MiB; a vertex is 60 bytes.
+        let max = 256u64 << 20;
+        let per = piece_len(max, 60, VERTEX_GRANULE);
+        assert_eq!(per % 6, 0);
+        assert!(per as u64 * 60 <= max);
+        assert!(
+            (per as u64 + 6) * 60 > max,
+            "the piece is as large as allowed"
+        );
+        // A tiny limit still gives one whole primitive.
+        assert_eq!(piece_len(1, 60, VERTEX_GRANULE), 6);
+        // Instances need no granule: a piece may hold any count that fits.
+        assert_eq!(piece_len(1 << 20, 32, 1), (1 << 20) / 32);
     }
 }
