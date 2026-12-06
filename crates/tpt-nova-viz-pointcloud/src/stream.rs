@@ -13,8 +13,7 @@
 //! store and is read back for resident nodes. Building the octree still needs the whole input
 //! in memory once; streaming the input itself is not done.
 use crate::{
-    point::sort_by_hash, ChunkId, ChunkStore, LodSelection, LodSettings, Octree, OctreeIndex,
-    Point, PointCloud,
+    ChunkId, ChunkStore, LodSelection, LodSettings, Octree, OctreeIndex, Point, PointCloud,
 };
 use std::collections::{HashMap, HashSet};
 use tpt_nova_ecs::{Entity, World};
@@ -152,8 +151,8 @@ pub fn pointcloud_stream_system(world: &mut World) {
                     budget -= 1;
                     let stride = state.index.representative_stride(node);
                     match state.store.read_strided(ChunkId(node as u64), stride) {
-                        Ok(mut points) => {
-                            sort_by_hash(&mut points);
+                        Ok(points) => {
+                            // Chunks are already in hash order; see `ChunkStore::write_nodes`.
                             state.cache.insert(node, points);
                             state.resident.insert(node, tick);
                         }

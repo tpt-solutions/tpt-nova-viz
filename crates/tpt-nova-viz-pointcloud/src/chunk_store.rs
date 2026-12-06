@@ -7,6 +7,7 @@
 //! File layout (little endian): magic `TPTC`, `u32` version (1), `u64` point count, then per
 //! point: three `f64` position components, `u16` intensity, `u8` classification, three `u8` RGB.
 use crate::octree::OctreeNode;
+use crate::point::sort_by_hash;
 use crate::{ChunkId, Point};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -136,9 +137,16 @@ impl ChunkStore {
 
     /// Writes every node of a tree as its own chunk, keyed by the node's id.
     /// Returns the number of chunks written.
+    ///
+    /// Each node is written sorted by position hash, so a strided read returns a prefix-friendly
+    /// subset without sorting again at load time.
     pub fn write_nodes(&self, nodes: &[OctreeNode], points: &[Point]) -> VizResult<usize> {
+        let mut sorted = Vec::new();
         for node in nodes {
-            self.write(node.id, &points[node.range.clone()])?;
+            sorted.clear();
+            sorted.extend_from_slice(&points[node.range.clone()]);
+            sort_by_hash(&mut sorted);
+            self.write(node.id, &sorted)?;
         }
         Ok(nodes.len())
     }
@@ -182,7 +190,10 @@ mod tests {
         let written = store.write_nodes(tree.nodes(), tree.points()).unwrap();
         assert_eq!(written, tree.nodes().len());
         for (i, node) in tree.nodes().iter().enumerate() {
-            assert_eq!(store.read(node.id).unwrap(), tree.node_points(i));
+            // Stored in hash order, so compare against the node's points sorted the same way.
+            let mut expected = tree.node_points(i).to_vec();
+            sort_by_hash(&mut expected);
+            assert_eq!(store.read(node.id).unwrap(), expected);
         }
     }
 
