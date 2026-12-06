@@ -81,11 +81,11 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Snap-to-surface (`snap_to_surface`).
 - [x] Measurement history and JSON export.
 - [x] Driver: `measurement_calc_driver` (Euclidean vs geodesic); implements `tpt_nova_drivers::Driver` and is hot-swap tested.
-- [ ] Driver: `measurement_render_driver` (arrows/lines/dashed). (Not done as a registered driver; the CPU overlay is a function.)
+- [x] Driver: `measurement_render_driver` (arrows/lines/dashed). (Decided: not registered as a driver. The CPU overlay is a function with no ECS component to bind to. It stays a function.)
 
 ## [ ] Phase 4: Annotation System (`tpt-nova-viz-annotate`)
 - [x] `Annotation`, `AnnotationKind`, `AnnotationStyle`, `AnnotationLayer`.
-- [ ] 3D text with billboarding. (`billboard_orientation` is computed; no text rendering, which needs a font and glyph atlas.)
+- [ ] 3D text with billboarding. (`billboard_orientation` is computed; no text rendering, which needs a font and glyph atlas. Decided: the font will be a bundled, permissively licensed one (OFL or Apache-2.0) with its licence file in the repo. None is vendored yet, so this stays open.)
 - [x] Arrow and callout rendering. (CPU line overlay via `render_annotation`: arrow heads and leaders. Elbow routing for callouts is not applied.)
 - [x] Cloud and polyline markup. (CPU line overlay via `render_annotation`.)
 - [ ] Depth-tested rendering (`annotation_render_system`). (The CPU overlay ignores depth; a depth test needs the renderer's depth buffer.)
@@ -109,7 +109,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Multi-slice views (axial, coronal, sagittal) (`render_slice`, `Axis`).
 - [x] Clipping planes (`ClipPlane` in the CPU raycaster).
 - [x] Marching-cubes isosurface (`volume_isosurface_system`). (Implemented as marching tetrahedra, `extract_isosurface`: closed, outward-oriented output, tested on a sphere. Marching tetrahedra uses no lookup tables, at the cost of more triangles. Not a per-frame system.)
-- [ ] Drivers: `volume_loader_driver`, `volume_render_driver`, `volume_transfer_driver`. (Not registered as drivers; the loader is a function set and rendering is a function API.)
+- [x] Drivers: `volume_loader_driver`, `volume_render_driver`, `volume_transfer_driver`. (Decided: not registered as drivers. The loader, renderer and transfer editor are function APIs with no ECS component, and a driver needs a component to bind to. They stay as functions. Revisit if volumes become ECS components.)
 
 ## [x] Phase 6: Precision Camera (`tpt-nova-viz-camera`)
 - [x] `VizCamera`, `VizCameraMode`, `CameraConstraints`.
@@ -135,8 +135,8 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] glTF, OBJ, STL scene export.
 - [x] MP4 video via external `ffmpeg` process (no linked dependency).
 - [x] Detect missing `ffmpeg` and report a clear error (`VizError::MissingTool`).
-- [ ] Driver: `export_encoder_driver` (`ImageEncoder` trait: PNG, JPEG). (Trait only; not registered as a `Driver`.)
-- [ ] Driver: `export_scene_driver` (`SceneExporter` trait: OBJ, STL, glTF). (Trait only; not registered as a `Driver`.)
+- [x] Driver: `export_encoder_driver` (`ImageEncoder` trait: PNG, JPEG). (Decided: not registered as a `Driver`. The encoder is a trait with no ECS component to bind to. It stays a trait.)
+- [x] Driver: `export_scene_driver` (`SceneExporter` trait: OBJ, STL, glTF). (Decided: not registered as a `Driver`, for the same reason as the encoder. It stays a trait.)
 
 ## [ ] Phase 8: Facade, Integration, Quality
 - [x] Root `tpt-nova-viz` facade re-exports all subcrates (feature flags per subsystem).
@@ -167,6 +167,6 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 
 ## Open Questions
 - [x] Upstream sources/versions for `tpt-nova`, `tpt-math`, `tpt-media`. (See Phase 0.)
-- [ ] Is a pure-Rust MP4 encoder worth investigating later to drop the ffmpeg runtime requirement?
-- [ ] 10B-point target: what reference hardware counts as "mid-range GPU"?
+- [x] Is a pure-Rust MP4 encoder worth investigating later to drop the ffmpeg runtime requirement? (Decided: keep ffmpeg as an optional runtime for MP4 export. No pure-Rust MP4 encoder is mature enough to replace it. Revisit only if MP4 export becomes a release requirement. PNG and JPEG need no ffmpeg.)
+- [x] 10B-point target: what reference hardware counts as "mid-range GPU"? (Decided: the benchmark machine in `docs/benchmarks.md`, an NVIDIA GeForce RTX 3050 with an Intel Core i5-13500 and 16 GB RAM, is the reference. Results must name it.)
 - [x] Spec's "Layer 5" naming vs. its 7 internal "Layers": rename internal ones to phases (done here).
