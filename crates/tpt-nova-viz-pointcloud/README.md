@@ -23,8 +23,9 @@ Both produce the same node layout and use the same screen-space-error selection 
 ## Streaming and storage
 
 - `pointcloud_lod_system` recomputes each cloud's selection, and `pointcloud_stream_system` makes selected nodes resident up to a per-tick load budget. `pointcloud_cleanup_system` evicts least-recently-used nodes beyond the point budget.
-- `ChunkStore` writes each node's points to one file and reads them back, with validation of headers and lengths. It is not yet used by the streaming system, which still works from the in-memory tree.
+- `ChunkStore` writes each node's points to one file and reads them back, with validation of headers and lengths. `StreamState` keeps only the node hierarchy in memory and reads node points back from the store when they become resident.
 - `PointCloudLodDriver` runs the LOD pass as a registered `tpt_nova_drivers::Driver`.
+- With the `render` feature, `pointcloud_scene` builds a `tpt_nova_viz_render::Scene` from each cloud's selected, resident points, coloured and sized by the cloud's style. Draw it with `GpuRenderer`. The feature is off by default so the crate builds without wgpu.
 
 ## Colour
 
@@ -35,7 +36,7 @@ Both produce the same node layout and use the same screen-space-error selection 
 - LAS point formats 6–10, and LAZ/E57 colour and extra-byte fields beyond RGB and intensity.
 - Streaming LAZ (it is buffered, not streamed).
 - Out-of-core preprocessing: `partition_file` streams LAS, LAZ, PTS or XYZ input twice (bounds, then scatter) into grid-bucket files on disk. `Partition::states` then builds one bucket's octree at a time and writes it to a chunk store, so only one bucket is in memory during the build. Buckets must fit in memory, and over-full buckets are not split again. E57 is not streamed.
-- GPU point-sprite rendering, occlusion culling and seamless LOD transitions.
+- Occlusion culling and seamless LOD transitions. Sprites are per-vertex quads, not GPU instancing.
 - A quadtree (2D only, not relevant to 3D clouds).
 
 Tracked in [TODO.md](../../TODO.md) under Phase 1.
@@ -52,6 +53,7 @@ A dependency-free harness that times octree and k-d tree build and selection on 
 
 ```sh
 cargo test -p tpt-nova-viz-pointcloud
+cargo test -p tpt-nova-viz-pointcloud --features render
 ```
 
 ## Part of tpt-nova-viz

@@ -1161,6 +1161,7 @@ dependencies = [
  "tpt-nova-drivers",
  "tpt-nova-ecs",
  "tpt-nova-viz-core",
+ "tpt-nova-viz-render",
 ]
 
 [[package]]

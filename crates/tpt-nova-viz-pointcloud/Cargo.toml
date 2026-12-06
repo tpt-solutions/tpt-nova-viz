@@ -10,8 +10,13 @@ readme = "README.md"
 keywords = ["point-cloud", "lidar", "octree", "level-of-detail", "las"]
 categories = ["graphics", "science::geo"]
 
+[features]
+# Enables `pointcloud_scene`, which builds a GPU render scene from streamed clouds.
+render = ["dep:tpt-nova-viz-render"]
+
 [dependencies]
 tpt-nova-viz-core.workspace = true
+tpt-nova-viz-render = { workspace = true, optional = true }
 tpt-nova-ecs.workspace = true
 tpt-nova-drivers.workspace = true
 laz.workspace = true
