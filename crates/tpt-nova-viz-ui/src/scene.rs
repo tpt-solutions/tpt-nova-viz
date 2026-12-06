@@ -4,7 +4,7 @@
 use std::ops::RangeInclusive;
 use tpt_nova_viz_core::{DMat4, DVec3, ViewParams, VizResult};
 use tpt_nova_viz_render::{Scene, ScenePoint};
-use tpt_nova_viz_volume::{RayCamera, RenderOptions, Volume};
+use tpt_nova_viz_volume::{RayCamera, RenderOptions, TransferFunction, Volume};
 
 /// Point sizes the slider allows, in pixels.
 pub const POINT_SIZE_RANGE: RangeInclusive<f32> = 1.0..=12.0;
@@ -54,6 +54,8 @@ pub struct ViewerState {
     pub export_path: String,
     /// Set by the Export button; the frame loop does the export and clears it.
     pub export_requested: bool,
+    /// Colour and opacity of the volume, over normalised values `0..=1`.
+    pub transfer: TransferFunction,
 }
 
 impl Default for ViewerState {
@@ -68,6 +70,7 @@ impl Default for ViewerState {
             status: String::new(),
             export_path: "tpt-nova-viz.png".to_owned(),
             export_requested: false,
+            transfer: TransferFunction::default(),
         }
     }
 }

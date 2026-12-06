@@ -10,7 +10,7 @@ use std::error::Error;
 use std::sync::Arc;
 use tpt_nova_viz_export::ExportHandle;
 use tpt_nova_viz_render::{GpuRenderer, RenderTarget};
-use tpt_nova_viz_volume::{GpuVolume, TransferFunction};
+use tpt_nova_viz_volume::GpuVolume;
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
@@ -70,7 +70,6 @@ struct Gfx {
     target: RenderTarget,
     /// The volume on the GPU: the phantom at start, or the last loaded series.
     volume: GpuVolume,
-    transfer: TransferFunction,
     egui_ctx: egui::Context,
     egui_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
@@ -160,7 +159,6 @@ impl Gfx {
             renderer,
             target,
             volume,
-            transfer: TransferFunction::default(),
             egui_ctx,
             egui_state,
             egui_renderer,
@@ -293,7 +291,7 @@ impl Gfx {
                 &mut self.renderer,
                 &self.target,
                 &self.volume,
-                &self.transfer,
+                &state.transfer,
                 &volume_camera(),
                 &volume_options(state),
             )?,
