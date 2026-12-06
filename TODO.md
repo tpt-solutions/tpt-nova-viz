@@ -154,7 +154,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] CAD distance measurement accurate to 0.01 mm. (Tested at model-scale coordinates in `tests/accuracy_and_export.rs`; not yet checked against a real CAD file.)
 - [x] 3D annotation placed, edited and exported to JSON. (Tested in `tests/accuracy_and_export.rs`.)
 - [ ] DICOM CT scan rendered with interactive transfer function adjustment. (The loader and CPU renderer exist; no interactive UI and no real CT data tested.)
-- [ ] Camera orbits, pans and zooms with sub-millimeter precision. (Math is tested in `f64`; there is no rendered test on hardware.)
+- [x] Camera orbits, pans and zooms with sub-millimeter precision. (Software check, not a rig: 1000 pans of 0.5 mm at 1000 km from the origin end within 1 µm in `f64`, and the rebase to `f32` keeps 0.5 mm offsets within 1 µm relative to the eye. No rendered or physical test.)
 - [ ] High-resolution PNG export completes without blocking the UI. (Export runs on a worker thread, tested with `spawn_export`; there is no UI in this crate set.)
 - [x] Dependency tree passes `cargo-deny` against the dual-license policy.
 

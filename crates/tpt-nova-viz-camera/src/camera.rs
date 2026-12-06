@@ -217,4 +217,35 @@ mod tests {
         f.fly(1.0, 0.0, 0.0);
         assert!((f.target - before).dot(f.forward()) > 0.99);
     }
+
+    /// Software stand-in for an on-hardware check: millimetre motion about 1000 km from the
+    /// origin stays within micrometres in `f64`, and the render-side rebase keeps millimetre
+    /// detail in `f32` relative to the eye.
+    #[test]
+    fn millimetre_steps_survive_1000_km_from_the_origin() {
+        use tpt_nova_viz_core::rebase;
+        let start = DVec3::new(1.0e6, -2.0e6, 5.0e5);
+        let mut cam = VizCamera {
+            target: start,
+            distance: 2.0,
+            ..VizCamera::default()
+        };
+        // 1000 pans of 0.5 mm each, in world units (pan scales by distance).
+        for _ in 0..1000 {
+            cam.pan(0.5e-3 / cam.distance, 0.0);
+        }
+        let moved = (cam.target - start).length();
+        assert!(
+            (moved - 0.5).abs() < 1e-6,
+            "0.5 m of 0.5 mm steps came out as {moved} m"
+        );
+
+        // A point 0.5 mm to the right of the eye, rebased into f32 for rendering.
+        let eye = cam.eye();
+        let (right, _) = cam.basis();
+        let p = eye + right * 0.5e-3;
+        let rel = rebase(p, eye);
+        let err = (f64::from(rel.length()) - 0.5e-3).abs();
+        assert!(err < 1e-6, "rebased offset error {err} m");
+    }
 }
