@@ -5,6 +5,8 @@ struct Uniforms {
     view_proj: mat4x4<f32>,
     // x: width, y: height, in pixels
     viewport: vec4<f32>,
+    // x: metallic, y: roughness, z: 1 for PBR shading, 0 for Lambert
+    surface: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: Uniforms;
@@ -24,6 +26,8 @@ struct VsOut {
     @location(1) color: vec4<f32>,
     @location(2) corner: vec2<f32>,
     @location(3) sprite: f32,
+    // Position relative to the eye, so the view direction is -rel.
+    @location(4) rel: vec3<f32>,
 };
 
 @vertex
@@ -36,6 +40,7 @@ fn vs_main(v: VsIn) -> VsOut {
     o.color = v.color;
     o.corner = v.corner;
     o.sprite = select(0.0, 1.0, v.size > 0.0);
+    o.rel = v.position;
     return o;
 }
 
@@ -51,8 +56,44 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         return i.color;
     }
     let n = i.normal * inverseSqrt(len2);
+    if (u.surface.z > 0.5) {
+        let v = normalize(-i.rel);
+        // Two-sided: shade the side that faces the eye.
+        let nf = select(-n, n, dot(n, v) >= 0.0);
+        let c = pbr(i.color.rgb, nf, v, u.surface.x, u.surface.y);
+        return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), i.color.a);
+    }
     let light = normalize(vec3<f32>(0.3, 0.5, 1.0));
     // Two-sided Lambert with a fixed ambient term, so back faces stay visible.
     let shade = 0.25 + 0.75 * abs(dot(n, light));
     return vec4<f32>(i.color.rgb * shade, i.color.a);
+}
+
+const PI: f32 = 3.14159265358979;
+
+// Cook-Torrance with GGX, Smith geometry and Schlick Fresnel. Matches `PbrModel` on the CPU.
+fn pbr(base: vec3<f32>, n: vec3<f32>, v: vec3<f32>, metallic: f32, roughness: f32) -> vec3<f32> {
+    let l = normalize(vec3<f32>(0.3, 0.5, 1.0));
+    let ndl = max(dot(n, l), 0.0);
+    if (ndl == 0.0) {
+        return vec3<f32>(0.0);
+    }
+    let ndv = max(dot(n, v), 1e-4);
+    let h = normalize(l + v);
+    let ndh = max(dot(n, h), 0.0);
+    let vdh = max(dot(v, h), 0.0);
+    let r = clamp(roughness, 0.02, 1.0);
+    let a = r * r;
+    let a2 = a * a;
+    let denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d = a2 / (PI * denom * denom);
+    let k = (r + 1.0) * (r + 1.0) / 8.0;
+    let g = (ndl / (ndl * (1.0 - k) + k)) * (ndv / (ndv * (1.0 - k) + k));
+    let m = clamp(metallic, 0.0, 1.0);
+    let f0 = vec3<f32>(0.04) * (1.0 - m) + base * m;
+    let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(1.0 - vdh, 5.0);
+    let specular = fresnel * (d * g / (4.0 * ndl * ndv));
+    let diffuse = (vec3<f32>(1.0) - fresnel) * (1.0 - m) * base / PI;
+    // Scaled by PI so a white Lambert surface at normal incidence reaches 1.0.
+    return (diffuse + specular) * ndl * PI;
 }

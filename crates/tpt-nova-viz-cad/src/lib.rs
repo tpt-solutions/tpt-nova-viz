@@ -11,6 +11,8 @@
 mod components;
 mod explode;
 mod gltf;
+#[cfg(feature = "render")]
+mod gpu_scene;
 mod ifc;
 mod material;
 mod obj;
@@ -26,6 +28,8 @@ pub use components::{
 };
 pub use explode::{cad_explode_system, explode_offsets, CadExplode, ExplodeAnimation};
 pub use gltf::{base64_decode, parse_gltf};
+#[cfg(feature = "render")]
+pub use gpu_scene::cad_scene;
 pub use ifc::parse_ifc;
 pub use material::{material_model, MaterialModel, PbrModel, PhongModel};
 pub use obj::parse_obj;

@@ -301,3 +301,123 @@ fn budget_evicts_chunks_not_used_this_frame() {
         .unwrap();
     assert_eq!(r.cache_stats().chunks, 2);
 }
+
+/// The Cook-Torrance GGX model in f64, written to match the CPU `PbrModel` and the shader.
+fn pbr_reference(
+    base: [f64; 3],
+    metallic: f64,
+    roughness: f64,
+    n: [f64; 3],
+    l: [f64; 3],
+    v: [f64; 3],
+) -> [f64; 3] {
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let norm = |a: [f64; 3]| {
+        let len = dot(a, a).sqrt();
+        [a[0] / len, a[1] / len, a[2] / len]
+    };
+    let ndl = dot(n, l).max(0.0);
+    if ndl == 0.0 {
+        return [0.0; 3];
+    }
+    let ndv = dot(n, v).max(1e-4);
+    let h = norm([l[0] + v[0], l[1] + v[1], l[2] + v[2]]);
+    let ndh = dot(n, h).max(0.0);
+    let vdh = dot(v, h).max(0.0);
+    let r = roughness.clamp(0.02, 1.0);
+    let a = r * r;
+    let a2 = a * a;
+    let denom = ndh * ndh * (a2 - 1.0) + 1.0;
+    let d = a2 / (std::f64::consts::PI * denom * denom);
+    let k = (r + 1.0).powi(2) / 8.0;
+    let g = (ndl / (ndl * (1.0 - k) + k)) * (ndv / (ndv * (1.0 - k) + k));
+    let m = metallic.clamp(0.0, 1.0);
+    let mut out = [0.0; 3];
+    for c in 0..3 {
+        let f0 = 0.04 * (1.0 - m) + base[c] * m;
+        let fresnel = f0 + (1.0 - f0) * (1.0 - vdh).powi(5);
+        let spec = fresnel * (d * g / (4.0 * ndl * ndv));
+        let diff = (1.0 - fresnel) * (1.0 - m) * base[c] / std::f64::consts::PI;
+        out[c] = ((diff + spec) * ndl * std::f64::consts::PI).clamp(0.0, 1.0);
+    }
+    out
+}
+
+fn pbr_scene(shading: tpt_nova_viz_render::Shading) -> Scene {
+    let colour = [204, 51, 51, 255];
+    let mut s = scene(BG);
+    s.shading = shading;
+    s.triangles.push(SceneTriangle {
+        corners: [
+            DVec3::new(-5.0, -5.0, 0.0),
+            DVec3::new(5.0, -5.0, 0.0),
+            DVec3::new(0.0, 5.0, 0.0),
+        ],
+        color: colour,
+    });
+    s
+}
+
+#[test]
+fn pbr_pixel_matches_the_cook_torrance_reference() {
+    let Some(mut r) = renderer() else { return };
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let base = [204.0 / 255.0, 51.0 / 255.0, 51.0 / 255.0];
+    let light = {
+        let v = [0.3f64, 0.5, 1.0];
+        let len = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+        [v[0] / len, v[1] / len, v[2] / len]
+    };
+    for (metallic, roughness) in [(0.0f32, 0.5f32), (1.0, 0.3)] {
+        let img = r
+            .render(
+                &pbr_scene(tpt_nova_viz_render::Shading::Pbr {
+                    metallic,
+                    roughness,
+                }),
+                &cam,
+                64,
+                64,
+            )
+            .unwrap();
+        let i = (32 * 64 + 32) * 4;
+        let got = [img.pixels[i], img.pixels[i + 1], img.pixels[i + 2]];
+        let want = pbr_reference(
+            base,
+            f64::from(metallic),
+            f64::from(roughness),
+            [0.0, 0.0, 1.0],
+            light,
+            [0.0, 0.0, 1.0],
+        )
+        .map(|c| (c * 255.0).round() as u8);
+        for c in 0..3 {
+            let diff = (i32::from(got[c]) - i32::from(want[c])).abs();
+            assert!(
+                diff <= 6,
+                "metallic {metallic} roughness {roughness}: got {got:?}, want {want:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn pbr_is_not_the_same_as_lambert() {
+    let Some(mut r) = renderer() else { return };
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let lambert = r
+        .render(&pbr_scene(Default::default()), &cam, 64, 64)
+        .unwrap();
+    let pbr = r
+        .render(
+            &pbr_scene(tpt_nova_viz_render::Shading::Pbr {
+                metallic: 0.0,
+                roughness: 0.5,
+            }),
+            &cam,
+            64,
+            64,
+        )
+        .unwrap();
+    assert_ne!(lambert.pixels, pbr.pixels);
+}

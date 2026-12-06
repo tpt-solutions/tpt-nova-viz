@@ -48,6 +48,33 @@ pub struct Scene {
     pub points: Vec<ScenePoint>,
     pub lines: Vec<SceneLine>,
     pub triangles: Vec<SceneTriangle>,
+    /// How triangles are shaded. Points and lines are never lit.
+    pub shading: Shading,
+}
+
+/// Triangle shading.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum Shading {
+    /// Two-sided Lambert with a fixed light and ambient term.
+    #[default]
+    Lambert,
+    /// Cook-Torrance GGX, the same model as the CPU `PbrModel` in `tpt-nova-viz-cad`, with a
+    /// fixed directional light and no ambient term. `metallic` and `roughness` are in `0..=1`.
+    /// The triangle colour is the base colour.
+    Pbr { metallic: f32, roughness: f32 },
+}
+
+impl Shading {
+    /// Packs the mode for the shader: `[metallic, roughness, pbr flag, unused]`.
+    fn uniform(self) -> [f32; 4] {
+        match self {
+            Shading::Lambert => [0.0; 4],
+            Shading::Pbr {
+                metallic,
+                roughness,
+            } => [metallic, roughness, 1.0, 0.0],
+        }
+    }
 }
 
 #[repr(C)]
@@ -79,6 +106,8 @@ impl Vertex {
 struct Uniforms {
     view_proj: [[f32; 4]; 4],
     viewport: [f32; 4],
+    /// Triangle shading; see [`Shading::uniform`].
+    surface: [f32; 4],
 }
 
 fn gpu_err(context: &str, e: impl std::fmt::Debug) -> VizError {
@@ -197,7 +226,7 @@ impl GpuRenderer {
             label: Some("render-uniform-bgl"),
             entries: &[wgpu::BindGroupLayoutEntry {
                 binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Buffer {
                     ty: wgpu::BufferBindingType::Uniform,
                     has_dynamic_offset: false,
@@ -412,11 +441,13 @@ impl GpuRenderer {
         // Maps positions given relative to `offset` to clip space. Vertices are stored relative
         // to a world point (the eye for the scene, the chunk origin for chunks), so `offset` is
         // that point.
+        let surface = scene.shading.uniform();
         let uniform_for = |offset: DVec3| {
             let m = (depth_fix * view.view_proj * DMat4::from_translation(offset)).as_mat4();
             Uniforms {
                 view_proj: m.to_cols_array_2d(),
                 viewport,
+                surface,
             }
         };
         let uniform_bind = |uniforms: Uniforms, label: &str| {

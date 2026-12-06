@@ -1166,6 +1166,7 @@ dependencies = [
  "time",
  "tpt-nova-ecs",
  "tpt-nova-viz-core",
+ "tpt-nova-viz-render",
 ]
 
 [[package]]
