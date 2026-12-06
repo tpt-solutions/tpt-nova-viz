@@ -10,6 +10,7 @@
 mod components;
 mod export;
 mod geometry;
+mod label;
 mod layout;
 mod ops;
 mod render;
@@ -21,6 +22,7 @@ pub use export::{export_json, export_xml, AnnotationRecord};
 pub use geometry::{
     arrow_segments, billboard_orientation, callout_segments, cloud_segments, polyline_segments,
 };
+pub use label::{draw_label, draw_label_at, rasterize, Label, LabelFont};
 pub use layout::{AnnotationLayoutDriver, WordWrapLayout};
 pub use ops::{
     add_layer, annotation_input_system, annotation_layer_system, create_annotation,

@@ -85,7 +85,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 
 ## [ ] Phase 4: Annotation System (`tpt-nova-viz-annotate`)
 - [x] `Annotation`, `AnnotationKind`, `AnnotationStyle`, `AnnotationLayer`.
-- [ ] 3D text with billboarding. (`billboard_orientation` is computed; no text rendering, which needs a font and glyph atlas. Decided: the font will be a bundled, permissively licensed one (OFL or Apache-2.0) with its licence file in the repo. None is vendored yet, so this stays open.)
+- [x] 3D text with billboarding. (Decided: Roboto under the SIL OFL, bundled with its licence in `crates/tpt-nova-viz-annotate/assets/`. `label` rasterises text with `skrifa` outlines and `zeno` coverage, and `draw_label_at` draws it screen-aligned, centred above the projected anchor. Tested, and a sample was checked visually. Labels are CPU-drawn per call with no glyph atlas, and they ignore depth.)
 - [x] Arrow and callout rendering. (CPU line overlay via `render_annotation`: arrow heads and leaders. Elbow routing for callouts is not applied.)
 - [x] Cloud and polyline markup. (CPU line overlay via `render_annotation`.)
 - [ ] Depth-tested rendering (`annotation_render_system`). (The CPU overlay ignores depth; a depth test needs the renderer's depth buffer.)

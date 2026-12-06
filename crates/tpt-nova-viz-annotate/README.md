@@ -10,11 +10,13 @@
 - **Markup geometry**: arrow heads, callout leaders, polylines and cloud outlines as line segments (`annotation_segments`).
 - **Overlay**: `render_annotation` draws those segments into an RGBA image with a world-to-screen projection. Hidden annotations draw nothing.
 - **Text layout**: word wrap through `AnnotationLayoutDriver` (`WordWrapLayout`).
+- **Labels**: `rasterize` renders text with the bundled Roboto font (OFL 1.1, see `assets/`). `draw_label_at` draws it screen-aligned above a 3D anchor, so it always faces the camera. Labels are drawn on the CPU per call, with no glyph atlas, and ignore depth.
 - **Export**: JSON (`export_json`) and XML (`export_xml`).
 
 ## Not yet implemented
 
-- Text drawing (needs a font and glyph atlas), so `Text` annotations produce no overlay.
+- Text in the overlay from `render_annotation`: `Text` annotations still produce no markup. Labels are drawn with `draw_label_at`.
+- A glyph atlas or cache. Labels are rasterised on each call.
 - Depth-tested rendering: the overlay ignores depth.
 - Callout elbow routing.
 - The `annotation_render_driver`.

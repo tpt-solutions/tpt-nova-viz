@@ -15,3 +15,5 @@ tpt-nova-viz-core.workspace = true
 tpt-nova-ecs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+skrifa = "0.50.0"
+zeno = "0.3.3"
