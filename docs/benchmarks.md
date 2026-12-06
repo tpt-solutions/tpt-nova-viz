@@ -28,8 +28,18 @@ Not yet measured: LAZ and E57 decode throughput.
 | 50 M | 15.9 s (3.1 M pts/s) | 102 s | immediate, 8 M budget | 380 ms | 2.6 | 242 ms | 2.6 M | 8.0 M |
 | 50 M | | | cached chunks, 8 M budget | 156 ms | 6.4 | 91 ms | 2.6 M | 8.0 M |
 
-Changes that the run exposed and that are in this snapshot: vertex uploads over the device's 256 MiB buffer limit used to panic, and are now split. Sprites are instanced, which cut the immediate GPU time from about 1.5 s to 0.2 s at 10 M points. Points are sorted by position hash at load, and each node draws a screen-sized share of its points, so 10 M points drew 2.5 M instead of 10 M.
+Changes that the run exposed and that are in this snapshot: vertex uploads over the device's 256 MiB buffer limit used to panic, and are now split. Sprites are instanced, which cut the immediate GPU time from about 1.5 s to 0.2 s at 10 M points. Points are written in position-hash order at build time, so loads do not sort, and each node draws a screen-sized share of its points, so 10 M points drew 2.5 M instead of 10 M.
 
 The two `8 M budget` rows are the current code. The LOD now refines a node only when the points the selection needs stay within the budget, so peak residency holds at the budget (8.0 M at 50 M points). The rows above them are from before that change, when residency reached the full 50 M. Frame rate paid for it: immediate fell from 3.7 to 2.6 FPS, and cached from 6.7 to 6.4 FPS. The stream stage took 93 ms per immediate frame, and the earlier run did not report that stage. The 10 M row was not re-run after the change. A refinement needs all visible children to fit, and each child can cost up to the 4096-point cap, so with a budget below about 33 000 points the root itself cannot be refined. Smaller nodes can still be refined under smaller budgets. The timings are for one synthetic terrain and one orbit, not a dataset.
+
+Repeat runs of the 50 M, 8 M budget case on the current code (1,024 MiB cache, 120 frames, same terrain and orbit) show one slow run and two close ones:
+
+| Run | Build | Immediate stream | Immediate median | Cached stream | Cached median |
+|---|---|---|---|---|---|
+| 1 | 173 s | 110 ms | 352 ms | 27 ms | 128 ms |
+| 2 | 62 s | 34 ms | 328 ms | 14 ms | 120 ms |
+| 3 | 45 s | 32 ms | 334 ms | 18 ms | 136 ms |
+
+Run 1 was slow across the whole pipeline (build and partition as well as stream), so the stream-stage spread is most likely machine load during that run, not the stream code. Earlier single runs at 162 ms and 266 ms, and one run at 93 ms, fall in the same range. That is a guess from the timings, not a traced cause. Runs 2 and 3 give the steady figure of about 33 ms for the immediate stream and 14 to 18 ms for the cached stream. Peak residency held at the budget in every run, and the drawn count matched (2.6 M).
 
 Measurement accuracy is checked by tests, not benchmarks: `crates/tpt-nova-viz-measure/tests/accuracy.rs` compares angles, areas, radii and mesh volumes with analytic values, both near the origin and 1,000 km away.
