@@ -148,29 +148,39 @@ impl VolumePipeline {
     }
 }
 
-impl GpuRenderer {
-    /// Renders a volume through `view` into a `width` x `height` image, with the same result as
-    /// the CPU `render_dvr` up to lookup-table quantisation (256 entries) and `f32` precision.
-    ///
-    /// The volume is uploaded on each call. Cache the renderer, not the data.
-    pub fn render_volume(
-        &mut self,
-        params: &RaycastParams,
-        view: &RayView,
-        width: u32,
-        height: u32,
-    ) -> VizResult<RgbaImage> {
-        validate(params, width, height)?;
-        let forward = (view.target - view.eye)
-            .try_normalize()
-            .ok_or_else(|| VizError::InvalidArgument("camera eye equals target".into()))?;
-        let right = forward
-            .cross(view.up)
-            .try_normalize()
-            .ok_or_else(|| VizError::InvalidArgument("camera up parallel to view".into()))?;
-        let up = right.cross(forward);
+/// A volume uploaded to the GPU as a 3D texture. Upload it once with
+/// [`GpuRenderer::upload_volume`], then render it from any number of views with
+/// [`GpuRenderer::render_uploaded_volume`]. Dropping it frees the texture.
+pub struct GpuVolume {
+    dims: [usize; 3],
+    spacing: DVec3,
+    _texture: wgpu::Texture,
+    samples: wgpu::TextureView,
+}
 
-        let [nx, ny, nz] = params.dims;
+impl GpuVolume {
+    /// Voxel counts along x, y and z.
+    pub fn dims(&self) -> [usize; 3] {
+        self.dims
+    }
+
+    /// Voxel size in world units.
+    pub fn spacing(&self) -> DVec3 {
+        self.spacing
+    }
+}
+
+impl GpuRenderer {
+    /// Uploads `data` (x fastest, then y, then z) as a 3D texture. Blocks on nothing; the copy is
+    /// queued with the next submission.
+    pub fn upload_volume(
+        &mut self,
+        dims: [usize; 3],
+        spacing: DVec3,
+        data: &[f32],
+    ) -> VizResult<GpuVolume> {
+        check_samples(dims, data.len())?;
+        let [nx, ny, nz] = dims;
         let size = wgpu::Extent3d {
             width: nx as u32,
             height: ny as u32,
@@ -193,7 +203,7 @@ impl GpuRenderer {
                 origin: wgpu::Origin3d::ZERO,
                 aspect: wgpu::TextureAspect::All,
             },
-            bytemuck::cast_slice(params.data),
+            bytemuck::cast_slice(data),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(4 * nx as u32),
@@ -202,7 +212,59 @@ impl GpuRenderer {
             size,
         );
         let samples = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        Ok(GpuVolume {
+            dims,
+            spacing,
+            _texture: texture,
+            samples,
+        })
+    }
 
+    /// Uploads the volume in `params` and renders it. Equivalent to [`upload_volume`] followed
+    /// by [`render_uploaded_volume`]; use those two directly to render one volume many times.
+    ///
+    /// [`upload_volume`]: GpuRenderer::upload_volume
+    /// [`render_uploaded_volume`]: GpuRenderer::render_uploaded_volume
+    pub fn render_volume(
+        &mut self,
+        params: &RaycastParams,
+        view: &RayView,
+        width: u32,
+        height: u32,
+    ) -> VizResult<RgbaImage> {
+        validate_settings(params, width, height)?;
+        let volume = self.upload_volume(params.dims, params.spacing, params.data)?;
+        self.render_uploaded_volume(&volume, params, view, width, height)
+    }
+
+    /// Renders an already uploaded volume through `view`. `params.dims` and `params.spacing`
+    /// must match the volume; `params.data` is not read, so it may be empty. The other fields
+    /// set the window, step, density, clip plane and lookup table.
+    pub fn render_uploaded_volume(
+        &mut self,
+        volume: &GpuVolume,
+        params: &RaycastParams,
+        view: &RayView,
+        width: u32,
+        height: u32,
+    ) -> VizResult<RgbaImage> {
+        validate_settings(params, width, height)?;
+        if params.dims != volume.dims || params.spacing != volume.spacing {
+            return Err(VizError::InvalidArgument(
+                "params dims and spacing must match the uploaded volume".into(),
+            ));
+        }
+        let forward = (view.target - view.eye)
+            .try_normalize()
+            .ok_or_else(|| VizError::InvalidArgument("camera eye equals target".into()))?;
+        let right = forward
+            .cross(view.up)
+            .try_normalize()
+            .ok_or_else(|| VizError::InvalidArgument("camera up parallel to view".into()))?;
+        let up = right.cross(forward);
+
+        let [nx, ny, nz] = params.dims;
+        let samples = &volume.samples;
         let lut = self
             .device
             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -257,7 +319,7 @@ impl GpuRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&samples),
+                    resource: wgpu::BindingResource::TextureView(samples),
                 },
                 wgpu::BindGroupEntry {
                     binding: 2,
@@ -312,24 +374,29 @@ impl GpuRenderer {
     }
 }
 
-fn validate(params: &RaycastParams, width: u32, height: u32) -> VizResult<()> {
-    if width == 0 || height == 0 {
-        return Err(VizError::InvalidArgument(
-            "render size must be non-zero".into(),
-        ));
-    }
-    let [nx, ny, nz] = params.dims;
+/// Checks that `len` samples fill a non-empty grid of `dims`.
+fn check_samples(dims: [usize; 3], len: usize) -> VizResult<()> {
+    let [nx, ny, nz] = dims;
     if nx == 0 || ny == 0 || nz == 0 {
         return Err(VizError::InvalidArgument(
             "volume dimensions must be non-zero".into(),
         ));
     }
-    if params.data.len() != nx * ny * nz {
+    if len != nx * ny * nz {
         return Err(VizError::InvalidArgument(format!(
-            "expected {} samples, got {}",
-            nx * ny * nz,
-            params.data.len()
+            "expected {} samples, got {len}",
+            nx * ny * nz
         )));
+    }
+    Ok(())
+}
+
+/// Checks the image size and render settings, not the samples.
+fn validate_settings(params: &RaycastParams, width: u32, height: u32) -> VizResult<()> {
+    if width == 0 || height == 0 {
+        return Err(VizError::InvalidArgument(
+            "render size must be non-zero".into(),
+        ));
     }
     if params.step.is_nan() || params.step <= 0.0 {
         return Err(VizError::InvalidArgument("step must be positive".into()));

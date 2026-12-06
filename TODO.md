@@ -102,7 +102,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Raw (8/16-bit unsigned, float32) loader.
 - [x] NRRD loader (raw and ASCII encodings).
 - [x] DICOM loader (uncompressed and RLE Lossless, implicit or explicit VR, little endian; multi-slice stacks). JPEG and other compressed syntaxes return `Unsupported`.
-- [ ] 3D texture upload (`volume_upload_system`). (The GPU path uploads each volume to a 3D texture per render call. There is no cached upload system.)
+- [ ] 3D texture upload (`volume_upload_system`). (`upload_volume` puts a volume in a 3D texture once, and `render_dvr_uploaded` renders it from any camera without uploading it again. `render_dvr_gpu` still uploads on every call. There is no ECS system that owns the uploaded volume.)
 - [x] Raycasting DVR with transfer function (`volume_render_system`). (`render_dvr_gpu` runs the same DVR on the GPU and matches the CPU reference within about one level per channel. The ECS system is not done; it is a function.)
 - [ ] Transfer function UI/editing. (Editing API only: `add_control_point` and `remove_control_point` keep colour points sorted, and `Curve` has `insert` and `remove`. There is no interactive editor.)
 - [x] Window/level adjustment (`window_level`).

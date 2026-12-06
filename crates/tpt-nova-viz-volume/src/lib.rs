@@ -21,7 +21,7 @@ pub use components::{
     TransferControlPoint, TransferFunction, VolumeData, VolumeDataSource, VolumeFormat,
 };
 pub use dicom::{load_dicom_slices, DicomInfo};
-pub use gpu_render::{render_dvr_gpu, LUT_SIZE};
+pub use gpu_render::{render_dvr_gpu, render_dvr_uploaded, upload_volume, GpuVolume, LUT_SIZE};
 pub use isosurface::{extract_isosurface, IsoMesh};
 pub use loader::{load_raw, load_volume, parse_raw_format, source_for_path};
 pub use nrrd::{load_nrrd, parse_nrrd};

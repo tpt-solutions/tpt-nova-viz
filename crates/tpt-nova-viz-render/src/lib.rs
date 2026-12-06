@@ -43,4 +43,4 @@ pub use gpu::{
     CacheStats, ChunkKey, GpuRenderer, Scene, SceneLine, ScenePoint, SceneTriangle, Shading,
     TARGET_FORMAT,
 };
-pub use raycast::{RayView, RaycastParams};
+pub use raycast::{GpuVolume, RayView, RaycastParams};
