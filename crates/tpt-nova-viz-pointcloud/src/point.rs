@@ -2,6 +2,23 @@
 use std::path::Path;
 use tpt_nova_viz_core::DVec3;
 
+/// Maps a position to a value in `[0, 1)` with a 64-bit mix of its bit patterns. Points are
+/// ordered by this value, so taking a prefix of the order draws a stable, nested subset.
+pub(crate) fn unit_hash(p: DVec3) -> f64 {
+    let mut h = p.x.to_bits() ^ p.y.to_bits().rotate_left(21) ^ p.z.to_bits().rotate_left(42);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    h ^= h >> 33;
+    (h >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Sorts points by [`unit_hash`] of their position, ascending.
+pub(crate) fn sort_by_hash(points: &mut [Point]) {
+    points.sort_by(|a, b| unit_hash(a.position).total_cmp(&unit_hash(b.position)));
+}
+
 /// One LiDAR/scan sample. Positions are kept in `f64`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Point {

@@ -5,7 +5,7 @@
 //! `pointcloud_stream_system` and `pointcloud_cleanup_system` first. The scene then holds the
 //! points of each cloud's selected nodes that are resident now, coloured by the cloud's
 //! [`ColorMode`](crate::ColorMode) and sized by its `point_size`.
-use crate::{map_colors, ChunkStreamer, OcclusionMap, Point, PointCloud};
+use crate::{map_colors, ChunkStreamer, LodSelection, OcclusionMap, PointCloud};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use tpt_nova_ecs::{Entity, World};
@@ -21,28 +21,33 @@ fn quantise(w: f32) -> f32 {
     (w.clamp(0.0, 1.0) * WEIGHT_STEPS).round() / WEIGHT_STEPS
 }
 
-/// Whether a point is drawn at detail weight `w`. The choice depends only on the position, so
-/// a point keeps the same decision from frame to frame. As `w` falls, the drawn set shrinks
-/// nested, so a node fades out smoothly rather than popping.
-fn keep(position: DVec3, w: f32) -> bool {
-    if w >= 1.0 {
-        return true;
-    }
-    if w <= 0.0 {
-        return false;
-    }
-    unit_hash(position) < f64::from(w)
+/// Screen pixels per drawn point. A node covering `A` pixels draws about `A` of its points, so
+/// distant nodes thin out to roughly one point per pixel.
+const POINTS_PER_PIXEL: f64 = 1.0;
+
+/// Effective detail weight of a selected node with `len` resident points: its LOD weight times
+/// the fraction of its points that its projected size needs.
+fn node_weight(sel: &LodSelection, len: usize) -> f32 {
+    let needed = sel.screen_error_px * sel.screen_error_px * POINTS_PER_PIXEL;
+    let fraction = if needed.is_finite() {
+        (needed / len.max(1) as f64).min(1.0)
+    } else {
+        1.0
+    };
+    sel.detail_weight * fraction as f32
 }
 
-/// Maps a position to a value in `[0, 1)` with a 64-bit mix of its bit patterns.
-fn unit_hash(p: DVec3) -> f64 {
-    let mut h = p.x.to_bits() ^ p.y.to_bits().rotate_left(21) ^ p.z.to_bits().rotate_left(42);
-    h ^= h >> 33;
-    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
-    h ^= h >> 33;
-    h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
-    h ^= h >> 33;
-    (h >> 11) as f64 / (1u64 << 53) as f64
+/// How many of a node's `len` points are drawn at weight `w`. The points are stored in hash
+/// order (see `sort_by_hash`), so lower weights draw a prefix of higher ones: nested, and
+/// stable from frame to frame.
+fn drawn_count(len: usize, w: f32) -> usize {
+    if w >= 1.0 {
+        len
+    } else if w <= 0.0 {
+        0
+    } else {
+        (len as f64 * f64::from(w)).ceil() as usize
+    }
 }
 
 /// Stable cache key for one node's drawn points. It covers everything that changes those points:
@@ -76,16 +81,12 @@ pub fn pointcloud_chunks(world: &World) -> Vec<(ChunkKey, Vec<ScenePoint>)> {
             let Some(points) = state.node_points(sel.node) else {
                 continue;
             };
-            let w = quantise(sel.detail_weight);
+            let w = quantise(node_weight(sel, points.len()));
             if w <= 0.0 {
                 continue;
             }
-            let kept: Vec<Point> = points
-                .iter()
-                .copied()
-                .filter(|p| keep(p.position, w))
-                .collect();
-            let colors = map_colors(&kept, pc.color_mode, &pc.bounds);
+            let kept = &points[..drawn_count(points.len(), w)];
+            let colors = map_colors(kept, pc.color_mode, &pc.bounds);
             let drawn = kept
                 .iter()
                 .zip(colors)
@@ -162,7 +163,7 @@ fn build_scene(
                 }
             }
             if let Some(points) = state.node_points(sel.node) {
-                work.push((sel.detail_weight, points, pc));
+                work.push((node_weight(sel, points.len()), points, pc));
             }
         }
     }
@@ -173,14 +174,10 @@ fn build_scene(
         if remaining == 0 {
             break;
         }
-        let kept: Vec<Point> = points
-            .iter()
-            .copied()
-            .filter(|p| keep(p.position, quantise(weight)))
-            .take(remaining)
-            .collect();
+        let count = drawn_count(points.len(), quantise(weight)).min(remaining);
+        let kept = &points[..count];
         remaining -= kept.len();
-        let colors = map_colors(&kept, pc.color_mode, &pc.bounds);
+        let colors = map_colors(kept, pc.color_mode, &pc.bounds);
         scene
             .points
             .extend(kept.iter().zip(colors).map(|(p, c)| ScenePoint {
@@ -269,24 +266,43 @@ mod tests {
     }
 
     #[test]
-    fn kept_fraction_follows_the_detail_weight() {
-        let pts: Vec<DVec3> = (0..20_000)
+    fn drawn_fraction_follows_the_weight_and_prefixes_are_nested() {
+        let mut pts: Vec<Point> = (0..20_000)
             .map(|i| {
-                DVec3::new(
+                Point::at(DVec3::new(
                     i as f64 * 0.37,
                     (i % 97) as f64 * 1.3,
                     (i / 97) as f64 * 0.11,
-                )
+                ))
             })
             .collect();
+        crate::point::sort_by_hash(&mut pts);
+        let n = pts.len();
         for w in [0.25f32, 0.5, 0.75] {
-            let kept = pts.iter().filter(|&&p| keep(p, w)).count() as f64 / pts.len() as f64;
-            assert!((kept - f64::from(w)).abs() < 0.02, "w={w} kept={kept}");
+            let kept = drawn_count(n, w) as f64 / n as f64;
+            assert!((kept - f64::from(w)).abs() < 1e-3, "w={w} kept={kept}");
         }
-        assert!(pts.iter().all(|&p| keep(p, 1.0)));
-        assert!(pts.iter().all(|&p| !keep(p, 0.0)));
-        // Nested: a point kept at a lower weight is kept at every higher weight.
-        assert!(pts.iter().all(|&p| !keep(p, 0.3) || keep(p, 0.6)));
+        assert_eq!(drawn_count(n, 1.0), n);
+        assert_eq!(drawn_count(n, 0.0), 0);
+        // A lower weight draws a prefix of a higher one, so its points are a subset.
+        assert!(drawn_count(n, 0.3) <= drawn_count(n, 0.6));
+    }
+
+    #[test]
+    fn small_nodes_on_screen_draw_fewer_points() {
+        let sel = |px: f64, detail: f32| LodSelection {
+            node: 0,
+            screen_error_px: px,
+            detail_weight: detail,
+        };
+        // A node 10 px across needs about 100 points, so 1000 resident points give a tenth.
+        assert!((node_weight(&sel(10.0, 1.0), 1000) - 0.1).abs() < 1e-6);
+        // A node 100 px across needs more points than it has, so it draws all of them.
+        assert_eq!(node_weight(&sel(100.0, 1.0), 1000), 1.0);
+        // The LOD weight still applies on top.
+        assert!((node_weight(&sel(100.0, 0.5), 1000) - 0.5).abs() < 1e-6);
+        // An eye inside the node is always full detail.
+        assert_eq!(node_weight(&sel(f64::INFINITY, 1.0), 1000), 1.0);
     }
 
     #[test]
@@ -348,10 +364,14 @@ mod tests {
                     SceneTriangle {
                         corners: [a, b, c],
                         color,
+                        metallic: 0.0,
+                        roughness: 0.5,
                     },
                     SceneTriangle {
                         corners: [a, c, d],
                         color,
+                        metallic: 0.0,
+                        roughness: 0.5,
                     },
                 ],
                 ..Default::default()

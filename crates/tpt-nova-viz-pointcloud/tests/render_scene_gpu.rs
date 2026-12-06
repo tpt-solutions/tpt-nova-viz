@@ -194,10 +194,14 @@ fn culled_nodes_leave_the_gpu_frame_unchanged() {
         SceneTriangle {
             corners: [a, b, c],
             color,
+            metallic: 0.0,
+            roughness: 0.5,
         },
         SceneTriangle {
             corners: [a, c, d],
             color,
+            metallic: 0.0,
+            roughness: 0.5,
         },
     ];
     let occluders = occluders_from_scene(

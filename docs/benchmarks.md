@@ -13,6 +13,21 @@ Machine: Intel Core i5-13500, 16 GB RAM, Windows 11. Discrete GPU: NVIDIA GeForc
 | k-d tree LOD selection | same | 0.009 ms |
 | Isosurface, 256³ sphere field (marching tetrahedra) | `cargo bench -p tpt-nova-viz-volume --bench isosurface` | 620 ms, 27.1 M voxels/s, 905,232 triangles |
 
-Not yet measured: GPU frame time in `tpt-nova-viz-render`, and LAZ and E57 decode throughput.
+Not yet measured: LAZ and E57 decode throughput.
+
+### Scale run (`tpt-nova-viz-pointcloud`, bench `scale`)
+
+`cargo bench -p tpt-nova-viz-pointcloud --features render --bench scale`, release build, on the same machine. The input is a generated 10 km terrain written as `x y z` text, not a real LiDAR scan. The run partitions the file out of core into 64 buckets, streams it through the ECS systems and times 1280x720 frames along a camera orbit (first 5 frames dropped). Frame time includes the readback. The cache budget was 1 GiB.
+
+| Points | Partition | Build | Mode | Median frame | FPS | GPU + readback | Drawn points | Peak resident |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 M | 3.1 s (3.2 M pts/s) | 23 s | immediate, 4 M cap | 299 ms | 3.3 | 218 ms | 2.5 M | 10 M |
+| 10 M | | | cached chunks | 109 ms | 9.2 | 72 ms | 2.5 M | 10 M |
+| 50 M | 16.5 s (3.0 M pts/s) | 90 s | immediate, 4 M cap | 267 ms | 3.7 | 205 ms | 2.1 M | 50 M |
+| 50 M | | | cached chunks | 150 ms | 6.7 | 110 ms | 2.1 M | 50 M |
+
+Changes that the run exposed and that are in this snapshot: vertex uploads over the device's 256 MiB buffer limit used to panic, and are now split. Sprites are instanced, which cut the immediate GPU time from about 1.5 s to 0.2 s at 10 M points. Points are sorted by position hash at load, and each node draws a screen-sized share of its points, so 10 M points drew 2.5 M instead of 10 M.
+
+Limits: the peak resident count is above the 8 M streaming budget at 50 M points. The LOD stops at 4096-point leaves at this distance, and eviction only touches nodes that are not selected. The timings are for one synthetic terrain and one orbit, not a dataset.
 
 Measurement accuracy is checked by tests, not benchmarks: `crates/tpt-nova-viz-measure/tests/accuracy.rs` compares angles, areas, radii and mesh volumes with analytic values, both near the origin and 1,000 km away.

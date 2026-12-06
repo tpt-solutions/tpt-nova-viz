@@ -25,3 +25,8 @@ e57.workspace = true
 [[bench]]
 name = "throughput"
 harness = false
+
+[[bench]]
+name = "scale"
+harness = false
+required-features = ["render"]
