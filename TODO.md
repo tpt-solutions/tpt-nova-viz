@@ -56,7 +56,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] glTF parser (glTF 2.0 JSON and GLB, base64 data URIs).
 - [x] STL parser (binary and ASCII).
 - [x] Async parsing (`cad_parse_system`, `request_cad_load`).
-- [ ] PBR rendering (`cad_render_system`). (Partial: `Shading::Pbr` in `tpt-nova-viz-render` is Cook-Torrance GGX matching the CPU `PbrModel`, tested against a reference formula on the RTX 3050. `cad_scene` (feature `render`) builds a scene from a `CadModel`. Not done: the ECS system, and per-material metallic and roughness. The scene takes one shading for every triangle, so the caller picks the values.)
+- [ ] PBR rendering (`cad_render_system`). (Partial: `Shading::Pbr` in `tpt-nova-viz-render` is Cook-Torrance GGX matching the CPU `PbrModel`, tested against a reference formula on the RTX 3050. `cad_scene` (feature `render`) builds a scene from a `CadModel`. Metallic and roughness come from each triangle's material, so PBR is per material. Not done: the ECS system that owns the renderer.)
 - [x] Hierarchical assembly structure (parts, sub-assemblies; `CadNode`).
 - [x] Part selection and isolation (`cad_select_system`, `CadSelection`).
 - [x] Exploded view animation (`cad_explode_system`).

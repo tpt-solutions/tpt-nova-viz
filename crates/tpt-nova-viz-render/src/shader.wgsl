@@ -5,7 +5,7 @@ struct Uniforms {
     view_proj: mat4x4<f32>,
     // x: width, y: height, in pixels
     viewport: vec4<f32>,
-    // x: metallic, y: roughness, z: 1 for PBR shading, 0 for Lambert
+    // z: 1 for PBR shading, 0 for Lambert. Metallic and roughness are per vertex.
     surface: vec4<f32>,
 };
 
@@ -18,6 +18,7 @@ struct VsIn {
     // Point sprites: corner in -0.5..0.5 of the square, size in pixels. Zero for other vertices.
     @location(3) corner: vec2<f32>,
     @location(4) size: f32,
+    @location(5) material: vec2<f32>,
 };
 
 struct VsOut {
@@ -28,6 +29,7 @@ struct VsOut {
     @location(3) sprite: f32,
     // Position relative to the eye, so the view direction is -rel.
     @location(4) rel: vec3<f32>,
+    @location(5) material: vec2<f32>,
 };
 
 @vertex
@@ -41,6 +43,7 @@ fn vs_main(v: VsIn) -> VsOut {
     o.corner = v.corner;
     o.sprite = select(0.0, 1.0, v.size > 0.0);
     o.rel = v.position;
+    o.material = v.material;
     return o;
 }
 
@@ -60,7 +63,7 @@ fn fs_main(i: VsOut) -> @location(0) vec4<f32> {
         let v = normalize(-i.rel);
         // Two-sided: shade the side that faces the eye.
         let nf = select(-n, n, dot(n, v) >= 0.0);
-        let c = pbr(i.color.rgb, nf, v, u.surface.x, u.surface.y);
+        let c = pbr(i.color.rgb, nf, v, i.material.x, i.material.y);
         return vec4<f32>(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), i.color.a);
     }
     let light = normalize(vec3<f32>(0.3, 0.5, 1.0));

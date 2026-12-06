@@ -38,6 +38,9 @@ pub struct SceneLine {
 pub struct SceneTriangle {
     pub corners: [DVec3; 3],
     pub color: [u8; 4],
+    /// Metallic and roughness in `0..=1`. Used when the scene's shading is [`Shading::Pbr`].
+    pub metallic: f32,
+    pub roughness: f32,
 }
 
 /// Everything one frame draws.
@@ -59,20 +62,17 @@ pub enum Shading {
     #[default]
     Lambert,
     /// Cook-Torrance GGX, the same model as the CPU `PbrModel` in `tpt-nova-viz-cad`, with a
-    /// fixed directional light and no ambient term. `metallic` and `roughness` are in `0..=1`.
-    /// The triangle colour is the base colour.
-    Pbr { metallic: f32, roughness: f32 },
+    /// fixed directional light and no ambient term. Each triangle's `metallic` and `roughness`
+    /// apply to its own surface. The triangle colour is the base colour.
+    Pbr,
 }
 
 impl Shading {
-    /// Packs the mode for the shader: `[metallic, roughness, pbr flag, unused]`.
+    /// Packs the mode for the shader: `[unused, unused, pbr flag, unused]`.
     fn uniform(self) -> [f32; 4] {
         match self {
             Shading::Lambert => [0.0; 4],
-            Shading::Pbr {
-                metallic,
-                roughness,
-            } => [metallic, roughness, 1.0, 0.0],
+            Shading::Pbr => [0.0, 0.0, 1.0, 0.0],
         }
     }
 }
@@ -85,11 +85,13 @@ struct Vertex {
     color: [f32; 4],
     corner: [f32; 2],
     size: f32,
+    /// Metallic and roughness for PBR shading. Zero for points and lines.
+    material: [f32; 2],
 }
 
 impl Vertex {
-    const ATTRIBUTES: [wgpu::VertexAttribute; 5] = wgpu::vertex_attr_array![
-        0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2, 4 => Float32
+    const ATTRIBUTES: [wgpu::VertexAttribute; 6] = wgpu::vertex_attr_array![
+        0 => Float32x3, 1 => Float32x3, 2 => Float32x4, 3 => Float32x2, 4 => Float32, 5 => Float32x2
     ];
 
     fn layout() -> wgpu::VertexBufferLayout<'static> {
@@ -488,6 +490,7 @@ impl GpuRenderer {
                     color,
                     corner: [0.0; 2],
                     size: 0.0,
+                    material: [t.metallic, t.roughness],
                 })
             })
             .collect();
@@ -502,6 +505,7 @@ impl GpuRenderer {
                     color,
                     corner: [0.0; 2],
                     size: 0.0,
+                    material: [0.0; 2],
                 })
             })
             .collect();
@@ -690,6 +694,7 @@ fn point_vertices(points: &[ScenePoint], origin: DVec3) -> (Vec<Vertex>, Vec<Ver
             color: unit_color(p.color),
             corner: [0.0; 2],
             size: 0.0,
+            material: [0.0; 2],
         })
         .collect();
     let sprites = points
@@ -716,6 +721,7 @@ fn sprite_quad(position: [f32; 3], color: [f32; 4], size: f32) -> [Vertex; 6] {
         color,
         corner,
         size,
+        material: [0.0; 2],
     })
 }
 

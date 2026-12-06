@@ -8,18 +8,17 @@ use tpt_nova_viz_render::{Scene, SceneTriangle, Shading};
 const FALLBACK_RGBA: [u8; 4] = [204, 204, 204, 255];
 
 /// Builds a GPU scene with every triangle of `model`, in world space (each mesh's transform is
-/// applied). A triangle takes its material's diffuse colour. `shading` applies to the whole
-/// scene. Per-material metallic and roughness are not read yet, so the caller picks them.
+/// applied). A triangle takes its material's diffuse colour, metallic and roughness. `shading`
+/// selects the model for the whole scene.
 pub fn cad_scene(model: &CadModel, shading: Shading) -> Scene {
     let mut scene = Scene {
         shading,
         ..Default::default()
     };
     for mesh in &model.meshes {
-        let colour = model
-            .materials
-            .get(mesh.material_index)
-            .map_or(FALLBACK_RGBA, |m| m.diffuse.to_rgba8());
+        let material = model.materials.get(mesh.material_index);
+        let colour = material.map_or(FALLBACK_RGBA, |m| m.diffuse.to_rgba8());
+        let (metallic, roughness) = material.map_or((0.0, 0.5), |m| (m.metallic, m.roughness));
         let world: Vec<DVec3> = mesh
             .vertices
             .iter()
@@ -31,6 +30,8 @@ pub fn cad_scene(model: &CadModel, shading: Shading) -> Scene {
                 scene.triangles.push(SceneTriangle {
                     corners: [a, b, c],
                     color: colour,
+                    metallic,
+                    roughness,
                 });
             }
         }
@@ -79,11 +80,8 @@ mod tests {
 
     #[test]
     fn the_caller_chooses_the_shading() {
-        let pbr = Shading::Pbr {
-            metallic: 1.0,
-            roughness: 0.2,
-        };
-        assert_eq!(cad_scene(&model(vec![0, 1, 2], 0), pbr).shading, pbr);
+        let scene = cad_scene(&model(vec![0, 1, 2], 0), Shading::Pbr);
+        assert_eq!(scene.shading, Shading::Pbr);
     }
 
     #[test]

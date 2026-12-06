@@ -100,6 +100,8 @@ fn flat_triangle_is_lit_by_the_fixed_light() {
             DVec3::new(0.0, 2.0, 0.0),
         ],
         color: colour,
+        metallic: 0.0,
+        roughness: 0.5,
     });
     let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
     let img = r.render(&s, &cam, 64, 64).unwrap();
@@ -130,6 +132,8 @@ fn nearer_triangle_wins_the_depth_test() {
             DVec3::new(0.0, 2.0, z),
         ],
         color: colour,
+        metallic: 0.0,
+        roughness: 0.5,
     };
     let mut s = scene(BG);
     // Blue is behind (z = -1); red is in front (z = 1). Both cover the centre.
@@ -285,9 +289,9 @@ fn budget_evicts_chunks_not_used_this_frame() {
     let cam = camera(DVec3::new(0.0, 0.0, 6.0), DVec3::ZERO);
     let a = grid_points(DVec3::ZERO, 1.0);
     let b = grid_points(DVec3::new(10.0, 0.0, 0.0), 1.0);
-    // Each chunk is 16 small points, 16 * 52 bytes. A budget of one chunk keeps only the
-    // chunk used in the latest frame.
-    let one_chunk = 16 * 52;
+    // Each chunk is 16 small points at 60 bytes each (a vertex is 15 f32). A budget of one
+    // chunk keeps only the chunk used in the latest frame.
+    let one_chunk = 16 * 60;
     r.set_point_budget(one_chunk);
     r.render_with_chunks(&scene(BG), &[(1, &a)], &cam, 32, 32)
         .unwrap();
@@ -343,7 +347,7 @@ fn pbr_reference(
     out
 }
 
-fn pbr_scene(shading: tpt_nova_viz_render::Shading) -> Scene {
+fn pbr_scene(shading: tpt_nova_viz_render::Shading, metallic: f32, roughness: f32) -> Scene {
     let colour = [204, 51, 51, 255];
     let mut s = scene(BG);
     s.shading = shading;
@@ -354,6 +358,8 @@ fn pbr_scene(shading: tpt_nova_viz_render::Shading) -> Scene {
             DVec3::new(0.0, 5.0, 0.0),
         ],
         color: colour,
+        metallic,
+        roughness,
     });
     s
 }
@@ -371,10 +377,7 @@ fn pbr_pixel_matches_the_cook_torrance_reference() {
     for (metallic, roughness) in [(0.0f32, 0.5f32), (1.0, 0.3)] {
         let img = r
             .render(
-                &pbr_scene(tpt_nova_viz_render::Shading::Pbr {
-                    metallic,
-                    roughness,
-                }),
+                &pbr_scene(tpt_nova_viz_render::Shading::Pbr, metallic, roughness),
                 &cam,
                 64,
                 64,
@@ -406,14 +409,11 @@ fn pbr_is_not_the_same_as_lambert() {
     let Some(mut r) = renderer() else { return };
     let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
     let lambert = r
-        .render(&pbr_scene(Default::default()), &cam, 64, 64)
+        .render(&pbr_scene(Default::default(), 0.0, 0.5), &cam, 64, 64)
         .unwrap();
     let pbr = r
         .render(
-            &pbr_scene(tpt_nova_viz_render::Shading::Pbr {
-                metallic: 0.0,
-                roughness: 0.5,
-            }),
+            &pbr_scene(tpt_nova_viz_render::Shading::Pbr, 0.0, 0.5),
             &cam,
             64,
             64,
