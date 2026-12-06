@@ -29,4 +29,4 @@ pub use ops::{
     delete_annotation, edit_annotation, layer_entity, set_annotation_locked, AnnotationCommand,
     AnnotationIds, AnnotationState,
 };
-pub use render::{annotation_segments, render_annotation};
+pub use render::{annotation_segments, render_annotation, render_annotation_occluded};
