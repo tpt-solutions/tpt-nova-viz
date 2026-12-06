@@ -9,6 +9,7 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::borrow::Cow;
+use std::collections::HashMap;
 use tpt_nova_viz_core::{
     project_to_pixels, DMat4, DVec2, DVec3, OcclusionMap, RgbaImage, VizError, VizResult,
 };
@@ -151,6 +152,48 @@ pub fn rasterize(font: &LabelFont, text: &str, px: f32) -> VizResult<Label> {
         height,
         coverage,
     })
+}
+
+/// Remembers rasterised labels by text and size, so text that repeats between frames, such as a
+/// measurement value, is rasterised once. When the cache is full it is cleared, which keeps the
+/// code simple and the memory bounded.
+#[derive(Debug, Default)]
+pub struct LabelCache {
+    entries: HashMap<(String, u32), Label>,
+    capacity: usize,
+}
+
+impl LabelCache {
+    /// A cache that holds at most `capacity` labels (at least one).
+    pub fn new(capacity: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            capacity: capacity.max(1),
+        }
+    }
+
+    /// The label for `text` at `px`, rasterised on the first request.
+    pub fn get_or_rasterize(&mut self, font: &LabelFont, text: &str, px: f32) -> VizResult<&Label> {
+        let key = (text.to_owned(), px.to_bits());
+        if !self.entries.contains_key(&key) {
+            let label = rasterize(font, text, px)?;
+            if self.entries.len() >= self.capacity {
+                self.entries.clear();
+            }
+            self.entries.insert(key.clone(), label);
+        }
+        Ok(&self.entries[&key])
+    }
+
+    /// Number of cached labels.
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no labels are cached.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
 }
 
 /// Blends `label` into `img` with its top-left corner at `at` (pixels, y down). Parts outside
@@ -393,5 +436,24 @@ mod tests {
             [255; 4],
             &front
         ));
+    }
+
+    #[test]
+    fn label_cache_rasterises_each_text_once_and_stays_bounded() {
+        let f = font();
+        let mut cache = LabelCache::new(2);
+        assert!(cache.is_empty());
+        let first = cache.get_or_rasterize(&f, "12.3 m", 16.0).unwrap().clone();
+        let again = cache.get_or_rasterize(&f, "12.3 m", 16.0).unwrap().clone();
+        assert_eq!(first, again);
+        assert_eq!(cache.len(), 1);
+        assert_eq!(first, rasterize(&f, "12.3 m", 16.0).unwrap());
+        // A different size is a different entry.
+        cache.get_or_rasterize(&f, "12.3 m", 24.0).unwrap();
+        assert_eq!(cache.len(), 2);
+        // Past capacity the cache clears, so it never holds more than `capacity`.
+        cache.get_or_rasterize(&f, "other", 16.0).unwrap();
+        assert_eq!(cache.len(), 1);
+        assert!(cache.get_or_rasterize(&f, "x", 0.0).is_err());
     }
 }

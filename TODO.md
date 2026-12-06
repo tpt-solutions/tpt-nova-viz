@@ -76,7 +76,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Radius and diameter (three-point circle).
 - [x] `f64` math throughout; unit conversion tests.
 - [x] Real-time update (`measurement_update_system`).
-- [ ] Rendering of lines, arcs, labels (`measurement_render_system`). (`render_measurement` draws lines, angle arcs and radius circles on the CPU. `render_measurement_label` draws the value as text above the measurement, using the bundled font from `tpt-nova-viz-annotate`, and can skip labels behind solid geometry. It rasterises the text on each call. There is no ECS system.)
+- [ ] Rendering of lines, arcs, labels (`measurement_render_system`). (`render_measurement` draws lines, angle arcs and radius circles on the CPU. `render_measurement_label` draws the value as text above the measurement, using the bundled font from `tpt-nova-viz-annotate`, and can skip labels behind solid geometry. `LabelCache` keeps rasterised text, so repeated values are drawn from memory. There is no ECS system.)
 - [x] Point placement (`measurement_input_system`) from a resolved world point. (Binding to mouse or touch is up to the host; no device code in this crate.)
 - [x] Snap-to-surface (`snap_to_surface`).
 - [x] Measurement history and JSON export.
@@ -94,7 +94,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Annotation locking to prevent accidental edits (`set_annotation_locked` to unlock).
 - [x] Export annotations to JSON.
 - [x] Export annotations to XML.
-- [ ] Driver: `annotation_render_driver` (atlas/SDF/vector). (Not done; needs text rendering.)
+- [ ] Driver: `annotation_render_driver` (atlas/SDF/vector). (Not done as a driver. Text rendering now exists in `tpt-nova-viz-annotate`, and `LabelCache` caches whole labels, but there is no glyph atlas, SDF or vector path, and no driver.)
 - [x] Driver: `annotation_layout_driver` (`AnnotationLayoutDriver` trait, `WordWrapLayout`).
 
 ## [ ] Phase 5: Volumetric Rendering (`tpt-nova-viz-volume`)

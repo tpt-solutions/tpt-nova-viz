@@ -5,7 +5,7 @@
 //! draws the points as an open polyline; radius and diameter draw the circle through their three
 //! points. [`render_measurement_label`] draws the value as text.
 use crate::components::{format_value, Measurement, MeasurementKind};
-use tpt_nova_viz_annotate::{draw_label_at, draw_label_at_depth, rasterize, LabelFont};
+use tpt_nova_viz_annotate::{draw_label_at, draw_label_at_depth, LabelCache, LabelFont};
 use tpt_nova_viz_core::{
     draw_world_polyline, DMat4, DVec3, Dash, OcclusionMap, RgbaImage, VizResult,
 };
@@ -116,7 +116,8 @@ pub fn label_anchor(m: &Measurement) -> Option<DVec3> {
 }
 
 /// Draws the value of `m` as text, centred above [`label_anchor`]. The text is the value
-/// formatted to `precision` decimal places with its unit, rasterised with `font` at `px` pixels.
+/// formatted to `precision` decimal places with its unit. The text is rasterised with `font`
+/// at `px` pixels, or taken from `cache` when it was drawn before.
 /// Hidden measurements draw nothing. With `occluders`, a label whose anchor is behind solid
 /// geometry is skipped, as in [`draw_label_at_depth`].
 #[allow(clippy::too_many_arguments)]
@@ -125,6 +126,7 @@ pub fn render_measurement_label(
     view_proj: DMat4,
     m: &Measurement,
     font: &LabelFont,
+    cache: &mut LabelCache,
     px: f32,
     precision: u32,
     rgba: [u8; 4],
@@ -137,10 +139,10 @@ pub fn render_measurement_label(
         return Ok(false);
     };
     let text = format_value(m.value, m.unit, precision);
-    let label = rasterize(font, &text, px)?;
+    let label = cache.get_or_rasterize(font, &text, px)?;
     let drawn = match occluders {
-        Some(occ) => draw_label_at_depth(img, view_proj, anchor, &label, rgba, occ),
-        None => draw_label_at(img, view_proj, anchor, &label, rgba),
+        Some(occ) => draw_label_at_depth(img, view_proj, anchor, label, rgba, occ),
+        None => draw_label_at(img, view_proj, anchor, label, rgba),
     };
     Ok(drawn)
 }
@@ -305,6 +307,7 @@ mod tests {
             ortho,
             &m,
             &label_font(),
+            &mut LabelCache::new(4),
             12.0,
             2,
             [255, 255, 255, 255],
@@ -330,9 +333,18 @@ mod tests {
         m.visible = false;
         let ortho = DMat4::orthographic_rh(0.0, 64.0, 0.0, 64.0, -1.0, 1.0);
         let mut img = RgbaImage::new(64, 64);
-        let drawn =
-            render_measurement_label(&mut img, ortho, &m, &label_font(), 12.0, 2, [255; 4], None)
-                .unwrap();
+        let drawn = render_measurement_label(
+            &mut img,
+            ortho,
+            &m,
+            &label_font(),
+            &mut LabelCache::new(4),
+            12.0,
+            2,
+            [255; 4],
+            None,
+        )
+        .unwrap();
         assert!(!drawn);
         assert!(img.pixels.iter().all(|&v| v == 0));
     }
@@ -367,6 +379,7 @@ mod tests {
             view_proj,
             &m,
             &label_font(),
+            &mut LabelCache::new(4),
             12.0,
             2,
             [255; 4],
