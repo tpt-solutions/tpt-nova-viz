@@ -1,15 +1,39 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The window and frame loop: winit events, the wgpu surface, and one egui frame per redraw.
-use crate::scene::{camera, demo_scene, ViewerState};
+use crate::scene::{
+    camera, demo_scene, phantom, volume_camera, volume_options, ViewMode, ViewerState,
+};
 use crate::ui::viewer_ui;
 use std::error::Error;
 use std::sync::Arc;
 use tpt_nova_viz_render::{GpuRenderer, RenderTarget};
+use tpt_nova_viz_volume::{GpuVolume, TransferFunction};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
 use winit::event_loop::{ActiveEventLoop, EventLoop};
 use winit::window::{Window, WindowId};
+
+/// Roboto (SIL OFL 1.1, licence in the annotate crate's assets). egui's own bundled fonts need the
+/// `default_fonts` feature, which is not used, so the viewer loads this one for all its text.
+const UI_FONT: &[u8] = include_bytes!("../../tpt-nova-viz-annotate/assets/Roboto-Variable.ttf");
+
+/// Font set for egui: Roboto for both proportional and monospace text.
+fn ui_fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert(
+        "roboto".to_owned(),
+        Arc::new(egui::FontData::from_static(UI_FONT)),
+    );
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts
+            .families
+            .entry(family)
+            .or_default()
+            .insert(0, "roboto".to_owned());
+    }
+    fonts
+}
 
 /// Smallest viewport target edge, in pixels. The viewport is created at this size and resized
 /// to its panel on the first frame.
@@ -41,6 +65,9 @@ struct Gfx {
     queue: wgpu::Queue,
     renderer: GpuRenderer,
     target: RenderTarget,
+    /// The synthetic volume, uploaded once.
+    phantom: GpuVolume,
+    transfer: TransferFunction,
     egui_ctx: egui::Context,
     egui_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
@@ -93,7 +120,7 @@ impl Gfx {
         };
         surface.configure(&device, &config);
 
-        let renderer = GpuRenderer::from_device(device.clone(), queue.clone(), adapter_name);
+        let mut renderer = GpuRenderer::from_device(device.clone(), queue.clone(), adapter_name);
         let target = renderer.create_render_target(INITIAL_VIEWPORT_PX, INITIAL_VIEWPORT_PX)?;
         let mut egui_renderer =
             egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
@@ -104,6 +131,7 @@ impl Gfx {
         );
 
         let egui_ctx = egui::Context::default();
+        egui_ctx.set_fonts(ui_fonts());
         let egui_state = egui_winit::State::new(
             egui_ctx.clone(),
             egui::ViewportId::ROOT,
@@ -113,6 +141,9 @@ impl Gfx {
             None,
         );
 
+        let phantom_volume = phantom()?;
+        let phantom = tpt_nova_viz_volume::upload_volume(&mut renderer, &phantom_volume)?;
+
         Ok(Self {
             window,
             surface,
@@ -121,6 +152,8 @@ impl Gfx {
             queue,
             renderer,
             target,
+            phantom,
+            transfer: TransferFunction::default(),
             egui_ctx,
             egui_state,
             egui_renderer,
@@ -180,12 +213,22 @@ impl Gfx {
                 self.texture_id,
             );
         }
-        self.renderer.render_into(
-            &self.target,
-            &demo_scene(state.point_size),
-            &[],
-            &camera(vw, vh),
-        );
+        match state.mode {
+            ViewMode::Points => self.renderer.render_into(
+                &self.target,
+                &demo_scene(state.point_size),
+                &[],
+                &camera(vw, vh),
+            ),
+            ViewMode::Volume => tpt_nova_viz_volume::render_dvr_uploaded_into(
+                &mut self.renderer,
+                &self.target,
+                &self.phantom,
+                &self.transfer,
+                &volume_camera(),
+                &volume_options(state),
+            )?,
+        }
 
         for (id, deltas) in &textures_delta.set {
             for delta in deltas {

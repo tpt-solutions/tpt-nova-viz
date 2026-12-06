@@ -12,6 +12,7 @@ publish = false
 [dependencies]
 tpt-nova-viz-core.workspace = true
 tpt-nova-viz-render.workspace = true
+tpt-nova-viz-volume.workspace = true
 egui.workspace = true
 egui-winit.workspace = true
 egui-wgpu.workspace = true

@@ -6,7 +6,7 @@
 //! Sampling is trilinear, done with `textureLoad` on an unfilterable `R32Float` texture, which
 //! keeps the raw values exact. The table is linear over the window-normalised range `0..=1`.
 
-use crate::gpu::GpuRenderer;
+use crate::gpu::{GpuRenderer, RenderTarget};
 use bytemuck::{Pod, Zeroable};
 use tpt_nova_viz_core::{DVec3, RgbaImage, VizError, VizResult};
 use wgpu::util::DeviceExt;
@@ -249,6 +249,69 @@ impl GpuRenderer {
         height: u32,
     ) -> VizResult<RgbaImage> {
         validate_settings(params, width, height)?;
+        let color = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("volume-color"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: TARGET_FORMAT,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut encoder = self.new_encoder();
+        self.record_volume(
+            &mut encoder,
+            &color_view,
+            (width, height),
+            volume,
+            params,
+            view,
+        )?;
+        self.read_back(encoder, &color, width, height)
+    }
+
+    /// Renders an uploaded volume into `target` and submits the work, without reading it back.
+    /// The result is the same image [`GpuRenderer::render_uploaded_volume`] returns. Sampling
+    /// the target afterwards needs no copy.
+    pub fn render_uploaded_volume_into(
+        &mut self,
+        target: &RenderTarget,
+        volume: &GpuVolume,
+        params: &RaycastParams,
+        view: &RayView,
+    ) -> VizResult<()> {
+        let size = (target.width(), target.height());
+        validate_settings(params, size.0, size.1)?;
+        let mut encoder = self.new_encoder();
+        self.record_volume(
+            &mut encoder,
+            target.color_view(),
+            size,
+            volume,
+            params,
+            view,
+        )?;
+        self.queue.submit(Some(encoder.finish()));
+        Ok(())
+    }
+
+    /// Records the volume pass into `encoder`, drawing into `color_view`, which is `size` pixels.
+    fn record_volume(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        color_view: &wgpu::TextureView,
+        size: (u32, u32),
+        volume: &GpuVolume,
+        params: &RaycastParams,
+        view: &RayView,
+    ) -> VizResult<()> {
+        let (width, height) = size;
         if params.dims != volume.dims || params.spacing != volume.spacing {
             return Err(VizError::InvalidArgument(
                 "params dims and spacing must match the uploaded volume".into(),
@@ -328,32 +391,11 @@ impl GpuRenderer {
             ],
         });
 
-        let color = self.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("volume-color"),
-            size: wgpu::Extent3d {
-                width,
-                height,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: TARGET_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
-            view_formats: &[],
-        });
-        let color_view = color.create_view(&wgpu::TextureViewDescriptor::default());
-
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("volume-encoder"),
-            });
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("volume-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &color_view,
+                    view: color_view,
                     depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
@@ -370,7 +412,7 @@ impl GpuRenderer {
             pass.set_bind_group(0, &bind_group, &[]);
             pass.draw(0..3, 0..1);
         }
-        self.read_back(encoder, &color, width, height)
+        Ok(())
     }
 }
 

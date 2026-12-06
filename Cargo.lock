@@ -2609,6 +2609,7 @@ dependencies = [
  "pollster",
  "tpt-nova-viz-core",
  "tpt-nova-viz-render",
+ "tpt-nova-viz-volume",
  "wgpu",
  "winit",
 ]

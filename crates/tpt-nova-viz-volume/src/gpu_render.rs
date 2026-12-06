@@ -4,7 +4,7 @@
 use crate::render::{ClipPlane, RayCamera, RenderOptions};
 use crate::{TransferFunction, Volume};
 use tpt_nova_viz_core::{RgbaImage, VizResult};
-use tpt_nova_viz_render::{GpuRenderer, RayView, RaycastParams};
+use tpt_nova_viz_render::{GpuRenderer, RayView, RaycastParams, RenderTarget};
 
 pub use tpt_nova_viz_render::GpuVolume;
 
@@ -62,7 +62,33 @@ pub fn render_dvr_uploaded(
     opts: &RenderOptions,
 ) -> VizResult<RgbaImage> {
     let lut = lookup_table(tf);
-    let params = RaycastParams {
+    let params = uploaded_params(volume, opts, &lut);
+    renderer.render_uploaded_volume(volume, &params, &ray_view(camera), width, height)
+}
+
+/// Like [`render_dvr_uploaded`], but draws into a render target on the renderer's device and
+/// does not read the frame back. Use it when the frame is shown on the GPU, for example as an
+/// egui texture.
+pub fn render_dvr_uploaded_into(
+    renderer: &mut GpuRenderer,
+    target: &RenderTarget,
+    volume: &GpuVolume,
+    tf: &TransferFunction,
+    camera: &RayCamera,
+    opts: &RenderOptions,
+) -> VizResult<()> {
+    let lut = lookup_table(tf);
+    let params = uploaded_params(volume, opts, &lut);
+    renderer.render_uploaded_volume_into(target, volume, &params, &ray_view(camera))
+}
+
+/// Settings for an uploaded volume. The samples stay on the GPU, so `data` is empty.
+fn uploaded_params<'a>(
+    volume: &GpuVolume,
+    opts: &RenderOptions,
+    lut: &'a [[f32; 4]],
+) -> RaycastParams<'a> {
+    RaycastParams {
         dims: volume.dims(),
         spacing: volume.spacing(),
         data: &[],
@@ -73,9 +99,8 @@ pub fn render_dvr_uploaded(
         clip: opts
             .clip
             .map(|ClipPlane { normal, offset }| (normal, offset)),
-        lut: &lut,
-    };
-    renderer.render_uploaded_volume(volume, &params, &ray_view(camera), width, height)
+        lut,
+    }
 }
 
 fn lookup_table(tf: &TransferFunction) -> Vec<[f32; 4]> {
@@ -205,5 +230,34 @@ mod tests {
                 render_dvr_uploaded(&mut gpu, &uploaded, &tf, camera, 48, 48, &opts).unwrap();
             assert_eq!(once.pixels, reused.pixels);
         }
+    }
+
+    #[test]
+    fn rendering_into_a_target_matches_the_readback_path() {
+        let Some(mut gpu) = tpt_nova_viz_render::gpu_for_test("gpu DVR into target") else {
+            return;
+        };
+        let volume = sphere();
+        let tf = TransferFunction::default();
+        let opts = RenderOptions {
+            step: 0.5,
+            window: 1.0,
+            level: 0.5,
+            clip: None,
+            density: 2.0,
+        };
+        let uploaded = upload_volume(&mut gpu, &volume).unwrap();
+        let camera = RayCamera {
+            eye: DVec3::new(8.0, 8.0, 60.0),
+            target: DVec3::new(8.0, 8.0, 8.0),
+            up: DVec3::Y,
+            fov_y: 0.5,
+        };
+        let expected =
+            render_dvr_uploaded(&mut gpu, &uploaded, &tf, &camera, 48, 48, &opts).unwrap();
+        let target = gpu.create_render_target(48, 48).unwrap();
+        render_dvr_uploaded_into(&mut gpu, &target, &uploaded, &tf, &camera, &opts).unwrap();
+        let actual = gpu.read_target(&target).unwrap();
+        assert_eq!(actual.pixels, expected.pixels);
     }
 }

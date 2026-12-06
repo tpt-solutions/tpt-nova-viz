@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The egui layout: a controls panel on the left and the viewport filling the rest.
-use crate::scene::{ViewerState, POINT_SIZE_RANGE};
+use crate::scene::{ViewMode, ViewerState, LEVEL_RANGE, POINT_SIZE_RANGE, WINDOW_RANGE};
 use egui::{CentralPanel, Image, Panel, Slider, TextureId, Ui, Vec2};
 
 /// Lays out the controls and the viewport in `ui`. The viewport is shown from `texture` when
@@ -13,8 +13,22 @@ pub fn viewer_ui(ui: &mut Ui, state: &mut ViewerState, texture: Option<TextureId
         .show(ui, |ui| {
             ui.heading("Viewer");
             ui.separator();
-            ui.label("Point size");
-            ui.add(Slider::new(&mut state.point_size, POINT_SIZE_RANGE).suffix(" px"));
+            ui.label("Show");
+            ui.radio_value(&mut state.mode, ViewMode::Volume, "Volume");
+            ui.radio_value(&mut state.mode, ViewMode::Points, "Points");
+            ui.separator();
+            match state.mode {
+                ViewMode::Volume => {
+                    ui.label("Window");
+                    ui.add(Slider::new(&mut state.window, WINDOW_RANGE));
+                    ui.label("Level");
+                    ui.add(Slider::new(&mut state.level, LEVEL_RANGE));
+                }
+                ViewMode::Points => {
+                    ui.label("Point size");
+                    ui.add(Slider::new(&mut state.point_size, POINT_SIZE_RANGE).suffix(" px"));
+                }
+            }
         });
 
     let mut viewport = Vec2::ZERO;

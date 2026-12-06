@@ -519,7 +519,7 @@ impl GpuRenderer {
         &self.queue
     }
 
-    fn new_encoder(&self) -> wgpu::CommandEncoder {
+    pub(crate) fn new_encoder(&self) -> wgpu::CommandEncoder {
         self.device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                 label: Some("render-encoder"),

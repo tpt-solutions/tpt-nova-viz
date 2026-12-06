@@ -1,28 +1,59 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! What the viewer shows: a demo point grid, its camera, and the state the controls change.
+//! What the viewer shows: a demo point grid, a synthetic volume, their cameras, and the state
+//! the controls change.
 use std::ops::RangeInclusive;
-use tpt_nova_viz_core::{DMat4, DVec3, ViewParams};
+use tpt_nova_viz_core::{DMat4, DVec3, ViewParams, VizResult};
 use tpt_nova_viz_render::{Scene, ScenePoint};
+use tpt_nova_viz_volume::{RayCamera, RenderOptions, Volume};
 
 /// Point sizes the slider allows, in pixels.
 pub const POINT_SIZE_RANGE: RangeInclusive<f32> = 1.0..=12.0;
 
+/// Window width the slider allows, in window-normalised units.
+pub const WINDOW_RANGE: RangeInclusive<f32> = 0.05..=2.0;
+
+/// Window centre the slider allows, in window-normalised units.
+pub const LEVEL_RANGE: RangeInclusive<f32> = 0.0..=1.0;
+
 /// Points along each side of the demo grid.
 pub const GRID_SIDE: usize = 24;
+
+/// Voxels along each side of the synthetic volume.
+pub const VOLUME_SIDE: usize = 64;
 
 const GRID_SPACING: f64 = 0.2;
 const BACKGROUND: [u8; 4] = [18, 18, 24, 255];
 
+/// Which content the viewport shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ViewMode {
+    /// The coloured point grid.
+    Points,
+    /// The synthetic volume, direct volume rendered.
+    #[default]
+    Volume,
+}
+
 /// Values the controls write. Nothing else in the viewer holds state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewerState {
+    pub mode: ViewMode,
     /// Size of each demo point in pixels.
     pub point_size: f32,
+    /// Window width for the volume, in window-normalised units.
+    pub window: f32,
+    /// Window centre for the volume, in window-normalised units.
+    pub level: f32,
 }
 
 impl Default for ViewerState {
     fn default() -> Self {
-        Self { point_size: 4.0 }
+        Self {
+            mode: ViewMode::default(),
+            point_size: 4.0,
+            window: 1.0,
+            level: 0.5,
+        }
     }
 }
 
@@ -82,6 +113,48 @@ pub fn camera(width: u32, height: u32) -> ViewParams {
     }
 }
 
+/// A synthetic `VOLUME_SIDE`³ phantom with a bright core inside a shell, in a unit cube. It
+/// stands in for a CT series, which is not in the repository.
+pub fn phantom() -> VizResult<Volume> {
+    let n = VOLUME_SIDE;
+    let spacing = 1.0 / n as f64;
+    let mut data = Vec::with_capacity(n * n * n);
+    for z in 0..n {
+        for y in 0..n {
+            for x in 0..n {
+                let p = DVec3::new(x as f64, y as f64, z as f64) * spacing - DVec3::splat(0.5);
+                let r = p.length();
+                // Shell between radii 0.28 and 0.36 at 0.5, core below 0.18 at 0.9.
+                let shell: f32 = if (0.28..=0.36).contains(&r) { 0.5 } else { 0.0 };
+                let core: f32 = if r < 0.18 { 0.9 } else { 0.0 };
+                data.push(shell.max(core));
+            }
+        }
+    }
+    Volume::new([n, n, n], DVec3::splat(spacing), data)
+}
+
+/// The volume camera: outside the unit cube, looking at its centre.
+pub fn volume_camera() -> RayCamera {
+    RayCamera {
+        eye: DVec3::new(0.5, 0.5, 2.2),
+        target: DVec3::splat(0.5),
+        up: DVec3::Y,
+        fov_y: 45f64.to_radians(),
+    }
+}
+
+/// Render settings for the volume, from the window and level controls.
+pub fn volume_options(state: &ViewerState) -> RenderOptions {
+    RenderOptions {
+        step: 1.0 / 128.0,
+        window: state.window,
+        level: state.level,
+        clip: None,
+        density: 1.0,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +166,11 @@ mod tests {
         assert_eq!(state.point_size, *POINT_SIZE_RANGE.end());
         state.set_point_size(-3.0);
         assert_eq!(state.point_size, *POINT_SIZE_RANGE.start());
+    }
+
+    #[test]
+    fn viewer_opens_on_the_volume() {
+        assert_eq!(ViewerState::default().mode, ViewMode::Volume);
     }
 
     #[test]
@@ -118,6 +196,14 @@ mod tests {
     }
 
     #[test]
+    fn phantom_has_the_requested_shape_and_both_structures() {
+        let volume = phantom().unwrap();
+        assert_eq!(volume.dims, [VOLUME_SIDE; 3]);
+        let (lo, hi) = volume.min_max();
+        assert_eq!((lo, hi), (0.0, 0.9));
+    }
+
+    #[test]
     fn demo_scene_draws_points_on_the_gpu() {
         let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("viewer demo scene") else {
             return;
@@ -132,5 +218,27 @@ mod tests {
             .0
             .iter()
             .any(|p| *p != background));
+    }
+
+    #[test]
+    fn phantom_draws_on_the_gpu() {
+        let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("viewer phantom") else {
+            return;
+        };
+        let volume = phantom().unwrap();
+        let uploaded = tpt_nova_viz_volume::upload_volume(&mut renderer, &volume).unwrap();
+        let target = renderer.create_render_target(64, 64).unwrap();
+        let state = ViewerState::default();
+        tpt_nova_viz_volume::render_dvr_uploaded_into(
+            &mut renderer,
+            &target,
+            &uploaded,
+            &tpt_nova_viz_volume::TransferFunction::default(),
+            &volume_camera(),
+            &volume_options(&state),
+        )
+        .unwrap();
+        let img = renderer.read_target(&target).unwrap();
+        assert!(img.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
     }
 }
