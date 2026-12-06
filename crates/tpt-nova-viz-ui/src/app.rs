@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The window and frame loop: winit events, the wgpu surface, and one egui frame per redraw.
+use crate::load::PendingLoad;
 use crate::scene::{
-    camera, demo_scene, normalise, phantom, volume_camera, volume_options, ViewMode, ViewerState,
+    camera, demo_scene, phantom, volume_camera, volume_options, ViewMode, ViewerState,
 };
 use crate::ui::viewer_ui;
 use std::error::Error;
-use std::path::Path;
 use std::sync::Arc;
 use tpt_nova_viz_render::{GpuRenderer, RenderTarget};
 use tpt_nova_viz_volume::{GpuVolume, TransferFunction};
@@ -73,6 +73,8 @@ struct Gfx {
     egui_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
     texture_id: egui::TextureId,
+    /// A DICOM series being read on a worker thread, if one is running.
+    loading: Option<PendingLoad>,
 }
 
 impl Gfx {
@@ -159,17 +161,38 @@ impl Gfx {
             egui_state,
             egui_renderer,
             texture_id,
+            loading: None,
         })
     }
 
-    /// Loads the DICOM series in `path`, normalises it, and replaces the volume on the GPU. It
-    /// runs on the frame thread, so a large series stalls the window until it is loaded.
-    fn load_dicom(&mut self, path: &str) -> Result<String, Box<dyn Error>> {
-        let (raw, _info) = tpt_nova_viz_volume::load_dicom_dir(Path::new(path.trim()))?;
-        let volume = normalise(&raw)?;
-        self.volume = tpt_nova_viz_volume::upload_volume(&mut self.renderer, &volume)?;
-        let [nx, ny, nz] = volume.dims;
-        Ok(format!("Loaded {nx} x {ny} x {nz} voxels"))
+    /// Starts a background read when the Load button was pressed, and takes the result of a
+    /// finished read. The read itself runs on a worker thread; only the GPU upload happens here.
+    fn update_load(&mut self, state: &mut ViewerState) {
+        if state.load_requested {
+            state.load_requested = false;
+            if self.loading.is_some() {
+                state.status = "A load is already running".into();
+            } else {
+                state.status = format!("Loading {} ...", state.dicom_path.trim());
+                self.loading = Some(PendingLoad::spawn(&state.dicom_path));
+            }
+        }
+        let finished = self.loading.as_ref().and_then(PendingLoad::poll);
+        let Some(result) = finished else {
+            return;
+        };
+        self.loading = None;
+        state.status = match result {
+            Ok(volume) => match tpt_nova_viz_volume::upload_volume(&mut self.renderer, &volume) {
+                Ok(uploaded) => {
+                    self.volume = uploaded;
+                    let [nx, ny, nz] = volume.dims;
+                    format!("Loaded {nx} x {ny} x {nz} voxels")
+                }
+                Err(err) => format!("Load failed: {err}"),
+            },
+            Err(err) => format!("Load failed: {err}"),
+        };
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -224,13 +247,7 @@ impl Gfx {
                 self.texture_id,
             );
         }
-        if state.load_requested {
-            state.load_requested = false;
-            state.status = match self.load_dicom(&state.dicom_path) {
-                Ok(message) => message,
-                Err(err) => format!("Load failed: {err}"),
-            };
-        }
+        self.update_load(state);
         match state.mode {
             ViewMode::Points => self.renderer.render_into(
                 &self.target,
