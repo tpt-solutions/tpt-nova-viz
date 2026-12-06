@@ -211,7 +211,54 @@ fn us(els: &[Element], tag: (u16, u16)) -> Option<u16> {
         .map(|v| u16::from_le_bytes([v[0], v[1]]))
 }
 
-/// Parses DICOM files (one per slice, already in stacking order) into a volume.
+/// Parses a backslash-separated decimal string (DS), requiring every value to parse.
+fn ds_list(bytes: &[u8]) -> Option<Vec<f64>> {
+    std::str::from_utf8(bytes)
+        .ok()?
+        .trim_matches(|c: char| c == '\0' || c == ' ')
+        .split('\\')
+        .map(|x| x.trim().parse::<f64>().ok())
+        .collect()
+}
+
+/// Distance of a slice along its normal, from `ImagePositionPatient` and
+/// `ImageOrientationPatient`. The normal is the cross product of the row and column direction
+/// cosines. `None` when either tag is missing or malformed.
+fn slice_position(els: &[Element]) -> Option<f64> {
+    let ipp = ds_list(find(els, (0x0020, 0x0032))?)?;
+    let iop = ds_list(find(els, (0x0020, 0x0037))?)?;
+    if ipp.len() < 3 || iop.len() < 6 {
+        return None;
+    }
+    let (r, c) = (&iop[0..3], &iop[3..6]);
+    let normal = [
+        r[1] * c[2] - r[2] * c[1],
+        r[2] * c[0] - r[0] * c[2],
+        r[0] * c[1] - r[1] * c[0],
+    ];
+    Some(ipp[0] * normal[0] + ipp[1] * normal[1] + ipp[2] * normal[2])
+}
+
+/// Indices of `files` in stacking order. When every file has a slice position the order is
+/// ascending position (a stable sort); otherwise it is the given order. A file that fails to
+/// parse counts as having no position here, and the parse error is reported by the caller.
+fn slice_order(files: &[Vec<u8>]) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..files.len()).collect();
+    let positions: Option<Vec<f64>> = files
+        .iter()
+        .map(|b| parse_file(b).ok().and_then(|(els, _)| slice_position(&els)))
+        .collect();
+    if let Some(pos) = positions {
+        order.sort_by(|&a, &b| pos[a].total_cmp(&pos[b]));
+    }
+    order
+}
+
+/// Parses DICOM files (one per slice) into a volume.
+///
+/// Slices are stacked by their position along the slice normal when every file has
+/// `ImagePositionPatient` and `ImageOrientationPatient`. Otherwise they are stacked in the
+/// order given.
 ///
 /// Voxels are converted with `RescaleSlope`/`RescaleIntercept`. Spacing uses
 /// `PixelSpacing` (row, column) in millimetres and `SliceThickness`, converted to metres.
@@ -222,7 +269,8 @@ pub fn load_dicom_slices(files: &[Vec<u8>]) -> VizResult<(Volume, DicomInfo)> {
     let mut slices: Vec<f32> = Vec::new();
     let mut info: Option<DicomInfo> = None;
     let mut spacing = DVec3::ONE;
-    for bytes in files {
+    for &i in &slice_order(files) {
+        let bytes = &files[i];
         let (els, ts) = parse_file(bytes)?;
         let rows = us(&els, (0x0028, 0x0010))
             .ok_or_else(|| VizError::Format("missing Rows".into()))? as usize;
@@ -330,9 +378,8 @@ pub fn load_dicom_slices(files: &[Vec<u8>]) -> VizResult<(Volume, DicomInfo)> {
 
 /// Loads every regular file in `dir` as one series with [`load_dicom_slices`].
 ///
-/// Files are stacked in file-name order. That is only the slice order when the names sort the
-/// way the slices do, so a series whose names do not follow its slice positions comes out in
-/// the wrong order. Sorting by `ImagePositionPatient` is not done yet.
+/// Files are read in file-name order, then stacked by slice position when every file has
+/// `ImagePositionPatient` and `ImageOrientationPatient`. Name order is the fallback.
 pub fn load_dicom_dir(dir: &std::path::Path) -> VizResult<(Volume, DicomInfo)> {
     let mut paths = Vec::new();
     for entry in std::fs::read_dir(dir)? {
@@ -432,6 +479,12 @@ mod tests {
 
     /// Builds an implicit-VR little-endian slice with a 2×2 16-bit image.
     fn slice(pixels: [u16; 4], slope: &str) -> Vec<u8> {
+        slice_at(pixels, slope, None)
+    }
+
+    /// Like [`slice`], and when `position` is given also writes `ImagePositionPatient` (the
+    /// text) and an axial `ImageOrientationPatient`.
+    fn slice_at(pixels: [u16; 4], slope: &str, position: Option<&str>) -> Vec<u8> {
         let mut file = vec![0u8; 128];
         file.extend_from_slice(b"DICM");
         // Meta group: transfer syntax implicit LE, written explicitly (group 0002 is always explicit).
@@ -451,6 +504,10 @@ mod tests {
         body.extend(el_implicit((0x0028, 0x1052), b"-1024"));
         body.extend(el_implicit((0x0028, 0x0030), b"0.5\\0.25"));
         body.extend(el_implicit((0x0018, 0x0050), b"2.0"));
+        if let Some(ipp) = position {
+            body.extend(el_implicit((0x0020, 0x0032), ipp.as_bytes()));
+            body.extend(el_implicit((0x0020, 0x0037), b"1\\0\\0\\0\\1\\0"));
+        }
         let mut px = Vec::new();
         for p in pixels {
             px.extend_from_slice(&p.to_le_bytes());
@@ -569,6 +626,60 @@ mod tests {
         // The helper's rescale intercept is -1024, so the stored values are shifted by it.
         assert_eq!(&vol.data[..4], &[-1023.0, -1022.0, -1021.0, -1020.0]);
         assert_eq!(vol.data[4], -1019.0);
+    }
+
+    #[test]
+    fn slices_stack_by_position_not_by_input_order() {
+        // Given highest first; the position along z decides the stacking.
+        let top = slice_at([5, 6, 7, 8], "1", Some("0\\0\\2.0"));
+        let bottom = slice_at([1, 2, 3, 4], "1", Some("0\\0\\1.0"));
+        let (vol, _) = load_dicom_slices(&[top, bottom]).unwrap();
+        assert_eq!(&vol.data[..4], &[-1023.0, -1022.0, -1021.0, -1020.0]);
+        assert_eq!(vol.data[4], -1019.0);
+    }
+
+    #[test]
+    fn slice_position_uses_the_slice_normal() {
+        // Rows along x, columns along y: the normal is z, so only z counts.
+        let els = |ipp: &str| {
+            let file = slice_at([0; 4], "1", Some(ipp));
+            let (els, _) = parse_file(&file).unwrap();
+            slice_position(&els)
+        };
+        assert_eq!(els("10\\20\\3.5"), Some(3.5));
+        assert_eq!(els("-4\\9\\-1"), Some(-1.0));
+        // A tag that is not a number gives no position.
+        assert_eq!(els("0\\0\\x"), None);
+    }
+
+    #[test]
+    fn mixed_position_and_no_position_keeps_the_given_order() {
+        let a = slice_at([1, 2, 3, 4], "1", Some("0\\0\\2.0"));
+        let b = slice([5, 6, 7, 8], "1");
+        let (vol, _) = load_dicom_slices(&[a, b]).unwrap();
+        assert_eq!(vol.data[0], -1023.0);
+        assert_eq!(vol.data[4], -1019.0);
+    }
+
+    #[test]
+    fn directory_stacks_by_position_when_names_disagree() {
+        let dir = std::env::temp_dir().join(format!("tpt-dicom-pos-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // "a" sorts first but sits higher; "b" is the bottom slice.
+        std::fs::write(
+            dir.join("a.dcm"),
+            slice_at([5, 6, 7, 8], "1", Some("0\\0\\2.0")),
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join("b.dcm"),
+            slice_at([1, 2, 3, 4], "1", Some("0\\0\\1.0")),
+        )
+        .unwrap();
+        let loaded = load_dicom_dir(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (vol, _) = loaded.unwrap();
+        assert_eq!(&vol.data[..4], &[-1023.0, -1022.0, -1021.0, -1020.0]);
     }
 
     #[test]
