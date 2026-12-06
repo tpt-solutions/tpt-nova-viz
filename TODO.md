@@ -150,7 +150,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 
 ## [ ] Phase 9: Success Criteria (spec section 9)
 - [ ] 10-billion-point LiDAR dataset loads and navigates at 30+ FPS on a mid-range GPU. (Needs GPU rendering, out-of-core streaming and the dataset.)
-- [ ] STEP file parsed and rendered with correct materials and hierarchy. (STEP is parsed at mesh level and can be drawn by the CPU renderer. Materials from the file and the assembly hierarchy are not read; each tessellated face is one node with the default material.)
+- [ ] STEP file parsed and rendered with correct materials and hierarchy. (STEP is parsed at mesh level and can be drawn by the CPU renderer. Colours are read from `STYLED_ITEM` chains (`COLOUR_RGB` through fill-area or surface styles) on tessellated faces, and each colour becomes a material. Other material properties and the assembly hierarchy are not read; each tessellated face is one node. Tested with hand-written STEP text, not vendor files.)
 - [x] CAD distance measurement accurate to 0.01 mm. (Tested at model-scale coordinates in `tests/accuracy_and_export.rs`; not yet checked against a real CAD file.)
 - [x] 3D annotation placed, edited and exported to JSON. (Tested in `tests/accuracy_and_export.rs`.)
 - [ ] DICOM CT scan rendered with interactive transfer function adjustment. (The loader and CPU renderer exist; no interactive UI and no real CT data tested.)

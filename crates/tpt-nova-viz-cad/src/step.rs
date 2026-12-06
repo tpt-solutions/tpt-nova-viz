@@ -15,7 +15,7 @@
 //! not against vendor exports, so verify on real files before relying on it.
 use crate::components::{CadMaterial, CadMesh, CadMetadata, CadNode, CadParts, CadUnits};
 use std::collections::HashMap;
-use tpt_nova_viz_core::{DVec3, Mat4, Vec3, VizError, VizResult};
+use tpt_nova_viz_core::{Color, DVec3, Mat4, Vec3, VizError, VizResult};
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Param {
@@ -356,6 +356,17 @@ impl StepFile {
         out
     }
 
+    /// Like [`find_all`], but each argument list comes with the id of its top-level entity.
+    pub(crate) fn find_all_with_ids(&self, name: &str) -> Vec<(u32, &[Param])> {
+        self.order
+            .iter()
+            .filter_map(|id| {
+                let e = &self.entities[id];
+                (e.name == name).then_some((*id, e.args.as_slice()))
+            })
+            .collect()
+    }
+
     pub(crate) fn has_entity(&self, name: &str) -> bool {
         self.order.iter().any(|id| {
             let e = &self.entities[id];
@@ -489,14 +500,67 @@ pub(crate) fn build_mesh(points: &[DVec3], tris: &[[i64; 3]]) -> VizResult<CadMe
 }
 
 /// Parses a STEP file into a model: one node per tessellated face or surface set.
+/// A colour found on a styled item: its name and RGB.
+#[derive(Debug, Clone, PartialEq)]
+struct StyleColour {
+    name: String,
+    rgb: [f32; 3],
+}
+
+/// Follows references from a style entity down to a `COLOUR_RGB`. Style chains are short
+/// (styled item, presentation style, usage, side style, fill area style, colour), so the search
+/// is depth-limited and stops at the first colour it finds.
+fn find_colour(file: &StepFile, param: &Param, depth: u8) -> Option<StyleColour> {
+    if depth == 0 {
+        return None;
+    }
+    match param {
+        Param::Ref(id) => {
+            let e = file.entity(*id)?;
+            if e.name == "COLOUR_RGB" {
+                let name = e
+                    .args
+                    .first()
+                    .and_then(Param::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                let channel = |i: usize| e.args.get(i).and_then(Param::as_f64).map(|v| v as f32);
+                let rgb = [channel(1)?, channel(2)?, channel(3)?];
+                return Some(StyleColour { name, rgb });
+            }
+            e.args.iter().find_map(|a| find_colour(file, a, depth - 1))
+        }
+        Param::List(items) => items.iter().find_map(|a| find_colour(file, a, depth)),
+        _ => None,
+    }
+}
+
+/// Colours of tessellated items, keyed by the id of the item they style. Each `STYLED_ITEM`
+/// is read as (name, styles, item); the first colour found in its styles is used.
+fn styled_colours(file: &StepFile) -> HashMap<u32, StyleColour> {
+    let mut out = HashMap::new();
+    for (_, args) in file.find_all_with_ids("STYLED_ITEM") {
+        let (Some(styles), Some(Param::Ref(item))) = (args.get(1), args.get(2)) else {
+            continue;
+        };
+        if let Some(colour) = find_colour(file, styles, 8) {
+            out.entry(*item).or_insert(colour);
+        }
+    }
+    out
+}
+
 pub fn parse_step(bytes: &[u8]) -> VizResult<CadParts> {
     let file = StepFile::parse(bytes)?;
     let units = file.length_units()?;
 
+    let colours = styled_colours(&file);
+    let mut materials = vec![CadMaterial::default_material()];
+    let mut material_index: HashMap<(String, [u32; 3]), usize> = HashMap::new();
     let mut meshes = Vec::new();
     let mut nodes = Vec::new();
     for kind in ["TRIANGULATED_FACE", "TRIANGULATED_SURFACE_SET"] {
-        for args in file.find_all(kind) {
+        for (id, args) in file.find_all_with_ids(kind) {
             // Coordinates are either inline or behind a reference to a COORDINATES_LIST.
             // A reference to a COORDINATES_LIST is the normal form; inline lists are a fallback.
             // The reference may be bare or wrapped in a list, depending on the exporter.
@@ -532,7 +596,20 @@ pub fn parse_step(bytes: &[u8]) -> VizResult<CadParts> {
                 .map(str::to_owned)
                 .unwrap_or_else(|| format!("{kind} {}", meshes.len() + 1));
             let idx = meshes.len();
-            meshes.push(build_mesh(&points, &tris)?);
+            let mut mesh = build_mesh(&points, &tris)?;
+            if let Some(colour) = colours.get(&id) {
+                let key = (colour.name.clone(), colour.rgb.map(f32::to_bits));
+                mesh.material_index = *material_index.entry(key).or_insert_with(|| {
+                    let [r, g, b] = colour.rgb;
+                    materials.push(CadMaterial {
+                        name: colour.name.clone(),
+                        diffuse: Color::rgb(r, g, b),
+                        ..CadMaterial::default_material()
+                    });
+                    materials.len() - 1
+                });
+            }
+            meshes.push(mesh);
             nodes.push(CadNode {
                 name,
                 parent: None,
@@ -559,7 +636,7 @@ pub fn parse_step(bytes: &[u8]) -> VizResult<CadParts> {
 
     Ok(CadParts {
         meshes,
-        materials: vec![CadMaterial::default_material()],
+        materials,
         nodes,
         metadata,
     })
@@ -664,6 +741,51 @@ END-ISO-10303-21;
         for n in &parts.meshes[0].normals {
             assert!((n.z - 1.0).abs() < 1e-6, "{n:?}");
         }
+    }
+
+    #[test]
+    fn styled_faces_take_their_colour_and_the_rest_keep_the_default() {
+        let styled = SQUARE.replace(
+            "#6=TRIANGULATED_SURFACE_SET('',$,$,(#4),((1,2,4)));
+",
+            "#6=TRIANGULATED_SURFACE_SET('',$,$,(#4),((1,2,4)));
+#30=COLOUR_RGB('red',1.,0.,0.);
+#31=FILL_AREA_STYLE_COLOUR('',#30);
+#32=FILL_AREA_STYLE('',(#31));
+#33=SURFACE_STYLE_FILL_AREA(#32);
+#34=SURFACE_SIDE_STYLE('',(#33));
+#35=SURFACE_STYLE_USAGE(.BOTH.,#34);
+#36=PRESENTATION_STYLE_ASSIGNMENT((#35));
+#37=STYLED_ITEM('',(#36),#5);
+",
+        );
+        let parts = parse_step(styled.as_bytes()).unwrap();
+        assert_eq!(parts.meshes.len(), 2);
+        let styled_index = parts.meshes[0].material_index;
+        assert_ne!(styled_index, 0, "the styled face must not use the default");
+        let material = &parts.materials[styled_index];
+        assert_eq!(material.name, "red");
+        assert_eq!(material.diffuse, Color::rgb(1.0, 0.0, 0.0));
+        assert_eq!(parts.meshes[1].material_index, 0);
+    }
+
+    #[test]
+    fn styles_without_a_colour_or_with_a_missing_item_are_ignored() {
+        let text = SQUARE.replace(
+            "#6=TRIANGULATED_SURFACE_SET('',$,$,(#4),((1,2,4)));
+",
+            "#6=TRIANGULATED_SURFACE_SET('',$,$,(#4),((1,2,4)));
+#36=PRESENTATION_STYLE_ASSIGNMENT(());
+#37=STYLED_ITEM('',(#36),#5);
+#38=STYLED_ITEM('',(#36),#999);
+#39=COLOUR_RGB('partial',1.,0.);
+#40=FILL_AREA_STYLE_COLOUR('',#39);
+#41=STYLED_ITEM('',(#40),#6);
+",
+        );
+        let parts = parse_step(text.as_bytes()).unwrap();
+        assert_eq!(parts.materials.len(), 1);
+        assert!(parts.meshes.iter().all(|m| m.material_index == 0));
     }
 
     #[test]
