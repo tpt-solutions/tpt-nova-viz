@@ -44,6 +44,12 @@ pub struct ViewerState {
     pub window: f32,
     /// Window centre for the volume, in window-normalised units.
     pub level: f32,
+    /// Folder of DICOM slices to load into the viewer.
+    pub dicom_path: String,
+    /// Set by the Load button; the frame loop does the load and clears it.
+    pub load_requested: bool,
+    /// Result of the last load, or why it failed.
+    pub status: String,
 }
 
 impl Default for ViewerState {
@@ -53,6 +59,9 @@ impl Default for ViewerState {
             point_size: 4.0,
             window: 1.0,
             level: 0.5,
+            dicom_path: String::new(),
+            load_requested: false,
+            status: String::new(),
         }
     }
 }
@@ -134,6 +143,20 @@ pub fn phantom() -> VizResult<Volume> {
     Volume::new([n, n, n], DVec3::splat(spacing), data)
 }
 
+/// Maps the values of `volume` linearly onto `0..=1`, so the window and level controls work for
+/// any scale. Raw values such as Hounsfield units would otherwise clip. A constant volume maps
+/// to zero.
+pub fn normalise(volume: &Volume) -> VizResult<Volume> {
+    let (lo, hi) = volume.min_max();
+    let range = hi - lo;
+    let data = volume
+        .data
+        .iter()
+        .map(|&v| if range > 0.0 { (v - lo) / range } else { 0.0 })
+        .collect();
+    Volume::new(volume.dims, volume.spacing, data)
+}
+
 /// The volume camera: outside the unit cube, looking at its centre.
 pub fn volume_camera() -> RayCamera {
     RayCamera {
@@ -201,6 +224,14 @@ mod tests {
         assert_eq!(volume.dims, [VOLUME_SIDE; 3]);
         let (lo, hi) = volume.min_max();
         assert_eq!((lo, hi), (0.0, 0.9));
+    }
+
+    #[test]
+    fn normalise_maps_the_range_onto_the_unit_interval() {
+        let v = Volume::new([2, 1, 1], DVec3::ONE, vec![-1000.0, 1000.0]).unwrap();
+        assert_eq!(normalise(&v).unwrap().data, vec![0.0, 1.0]);
+        let flat = Volume::new([2, 1, 1], DVec3::ONE, vec![5.0, 5.0]).unwrap();
+        assert_eq!(normalise(&flat).unwrap().data, vec![0.0, 0.0]);
     }
 
     #[test]

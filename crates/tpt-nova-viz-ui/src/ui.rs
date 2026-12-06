@@ -23,6 +23,13 @@ pub fn viewer_ui(ui: &mut Ui, state: &mut ViewerState, texture: Option<TextureId
                     ui.add(Slider::new(&mut state.window, WINDOW_RANGE));
                     ui.label("Level");
                     ui.add(Slider::new(&mut state.level, LEVEL_RANGE));
+                    ui.separator();
+                    ui.label("DICOM folder");
+                    ui.text_edit_singleline(&mut state.dicom_path);
+                    if ui.button("Load").clicked() {
+                        state.load_requested = true;
+                    }
+                    ui.label(state.status.as_str());
                 }
                 ViewMode::Points => {
                     ui.label("Point size");

@@ -328,6 +328,34 @@ pub fn load_dicom_slices(files: &[Vec<u8>]) -> VizResult<(Volume, DicomInfo)> {
     Ok((volume, info))
 }
 
+/// Loads every regular file in `dir` as one series with [`load_dicom_slices`].
+///
+/// Files are stacked in file-name order. That is only the slice order when the names sort the
+/// way the slices do, so a series whose names do not follow its slice positions comes out in
+/// the wrong order. Sorting by `ImagePositionPatient` is not done yet.
+pub fn load_dicom_dir(dir: &std::path::Path) -> VizResult<(Volume, DicomInfo)> {
+    let mut paths = Vec::new();
+    for entry in std::fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.is_file() {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let files = paths
+        .iter()
+        .map(|p| {
+            std::fs::read(p).map_err(|e| {
+                VizError::Io(std::io::Error::new(
+                    e.kind(),
+                    format!("{}: {e}", p.display()),
+                ))
+            })
+        })
+        .collect::<VizResult<Vec<_>>>()?;
+    load_dicom_slices(&files)
+}
+
 /// Returns the elements of one file and its transfer syntax UID.
 fn parse_file(b: &[u8]) -> VizResult<(Vec<Element>, String)> {
     let start = if b.len() >= 132 && &b[128..132] == b"DICM" {
@@ -524,5 +552,28 @@ mod tests {
         let mut f = slice([1, 2, 3, 4], "1");
         f.truncate(f.len() - 4);
         assert!(load_dicom_slices(&[f]).is_err());
+    }
+
+    #[test]
+    fn directory_loads_its_files_in_name_order() {
+        let dir = std::env::temp_dir().join(format!("tpt-dicom-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Written out of order: the second name sorts first, so its pixels come first.
+        std::fs::write(dir.join("b.dcm"), slice([5, 6, 7, 8], "1")).unwrap();
+        std::fs::write(dir.join("a.dcm"), slice([1, 2, 3, 4], "1")).unwrap();
+        let loaded = load_dicom_dir(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        let (vol, info) = loaded.unwrap();
+        assert_eq!(vol.dims, [2, 2, 2]);
+        assert_eq!(info.frames, 1);
+        // The helper's rescale intercept is -1024, so the stored values are shifted by it.
+        assert_eq!(&vol.data[..4], &[-1023.0, -1022.0, -1021.0, -1020.0]);
+        assert_eq!(vol.data[4], -1019.0);
+    }
+
+    #[test]
+    fn missing_directory_is_an_io_error() {
+        let dir = std::env::temp_dir().join("tpt-dicom-dir-does-not-exist");
+        assert!(matches!(load_dicom_dir(&dir), Err(VizError::Io(_))));
     }
 }

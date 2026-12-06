@@ -20,7 +20,7 @@ mod volume;
 pub use components::{
     TransferControlPoint, TransferFunction, VolumeData, VolumeDataSource, VolumeFormat,
 };
-pub use dicom::{load_dicom_slices, DicomInfo};
+pub use dicom::{load_dicom_dir, load_dicom_slices, DicomInfo};
 pub use gpu_render::{
     render_dvr_gpu, render_dvr_uploaded, render_dvr_uploaded_into, upload_volume, GpuVolume,
     LUT_SIZE,

@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The window and frame loop: winit events, the wgpu surface, and one egui frame per redraw.
 use crate::scene::{
-    camera, demo_scene, phantom, volume_camera, volume_options, ViewMode, ViewerState,
+    camera, demo_scene, normalise, phantom, volume_camera, volume_options, ViewMode, ViewerState,
 };
 use crate::ui::viewer_ui;
 use std::error::Error;
+use std::path::Path;
 use std::sync::Arc;
 use tpt_nova_viz_render::{GpuRenderer, RenderTarget};
 use tpt_nova_viz_volume::{GpuVolume, TransferFunction};
@@ -65,8 +66,8 @@ struct Gfx {
     queue: wgpu::Queue,
     renderer: GpuRenderer,
     target: RenderTarget,
-    /// The synthetic volume, uploaded once.
-    phantom: GpuVolume,
+    /// The volume on the GPU: the phantom at start, or the last loaded series.
+    volume: GpuVolume,
     transfer: TransferFunction,
     egui_ctx: egui::Context,
     egui_state: egui_winit::State,
@@ -142,7 +143,7 @@ impl Gfx {
         );
 
         let phantom_volume = phantom()?;
-        let phantom = tpt_nova_viz_volume::upload_volume(&mut renderer, &phantom_volume)?;
+        let volume = tpt_nova_viz_volume::upload_volume(&mut renderer, &phantom_volume)?;
 
         Ok(Self {
             window,
@@ -152,13 +153,23 @@ impl Gfx {
             queue,
             renderer,
             target,
-            phantom,
+            volume,
             transfer: TransferFunction::default(),
             egui_ctx,
             egui_state,
             egui_renderer,
             texture_id,
         })
+    }
+
+    /// Loads the DICOM series in `path`, normalises it, and replaces the volume on the GPU. It
+    /// runs on the frame thread, so a large series stalls the window until it is loaded.
+    fn load_dicom(&mut self, path: &str) -> Result<String, Box<dyn Error>> {
+        let (raw, _info) = tpt_nova_viz_volume::load_dicom_dir(Path::new(path.trim()))?;
+        let volume = normalise(&raw)?;
+        self.volume = tpt_nova_viz_volume::upload_volume(&mut self.renderer, &volume)?;
+        let [nx, ny, nz] = volume.dims;
+        Ok(format!("Loaded {nx} x {ny} x {nz} voxels"))
     }
 
     fn resize(&mut self, width: u32, height: u32) {
@@ -213,6 +224,13 @@ impl Gfx {
                 self.texture_id,
             );
         }
+        if state.load_requested {
+            state.load_requested = false;
+            state.status = match self.load_dicom(&state.dicom_path) {
+                Ok(message) => message,
+                Err(err) => format!("Load failed: {err}"),
+            };
+        }
         match state.mode {
             ViewMode::Points => self.renderer.render_into(
                 &self.target,
@@ -223,7 +241,7 @@ impl Gfx {
             ViewMode::Volume => tpt_nova_viz_volume::render_dvr_uploaded_into(
                 &mut self.renderer,
                 &self.target,
-                &self.phantom,
+                &self.volume,
                 &self.transfer,
                 &volume_camera(),
                 &volume_options(state),
