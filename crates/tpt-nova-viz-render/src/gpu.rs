@@ -2,6 +2,7 @@
 //! The headless renderer. See the crate docs for the conventions it follows.
 
 use bytemuck::{Pod, Zeroable};
+use std::collections::HashMap;
 use tpt_nova_viz_core::{DMat4, DVec3, DVec4, RgbaImage, ViewParams, VizError, VizResult};
 use wgpu::util::DeviceExt;
 
@@ -155,6 +156,7 @@ pub struct GpuRenderer {
     triangles: wgpu::RenderPipeline,
     pub(crate) volume: crate::raycast::VolumePipeline,
     target: Option<Target>,
+    cache: PointCache,
 }
 
 impl GpuRenderer {
@@ -246,6 +248,7 @@ impl GpuRenderer {
             triangles,
             volume,
             target: None,
+            cache: PointCache::new(DEFAULT_POINT_BUDGET_BYTES),
         })
     }
 
@@ -324,6 +327,22 @@ impl GpuRenderer {
         &self.adapter_name
     }
 
+    /// Sets how many bytes of point buffers may stay cached between frames. Chunks used in the
+    /// current frame are never evicted, so a frame can exceed the budget.
+    pub fn set_point_budget(&mut self, bytes: u64) {
+        self.cache.budget = bytes;
+        self.cache.evict(None);
+    }
+
+    /// Cache usage: chunks held, bytes of vertex data, and the budget.
+    pub fn cache_stats(&self) -> CacheStats {
+        CacheStats {
+            chunks: self.cache.entries.len(),
+            bytes: self.cache.bytes,
+            budget_bytes: self.cache.budget,
+        }
+    }
+
     /// Draws `scene` as seen through `view` into a `width` x `height` RGBA image.
     ///
     /// Positions are subtracted from the eye in `f64` before the cast to `f32`, so the scene
@@ -332,6 +351,24 @@ impl GpuRenderer {
     pub fn render(
         &mut self,
         scene: &Scene,
+        view: &ViewParams,
+        width: u32,
+        height: u32,
+    ) -> VizResult<RgbaImage> {
+        self.render_with_chunks(scene, &[], view, width, height)
+    }
+
+    /// Like [`GpuRenderer::render`], and also draws point chunks whose vertex buffers stay on
+    /// the GPU between frames.
+    ///
+    /// A chunk is identified by its key. When a key is already cached its buffers are reused
+    /// and its points are not read, so **a key must change whenever its points change**. A
+    /// chunk not seen before is uploaded from the given points. Afterwards, the least recently
+    /// used chunks not drawn this frame are evicted until the cache fits its budget.
+    pub fn render_with_chunks(
+        &mut self,
+        scene: &Scene,
+        chunks: &[(ChunkKey, &[ScenePoint])],
         view: &ViewParams,
         width: u32,
         height: u32,
@@ -348,36 +385,60 @@ impl GpuRenderer {
         {
             self.target = Some(Target::new(&self.device, width, height));
         }
-        let target = self.target.as_ref().expect("target was just created");
 
-        let eye = view.eye;
+        // Upload new chunks and mark every chunk used this frame.
+        self.cache.tick += 1;
+        let tick = self.cache.tick;
+        for (key, points) in chunks {
+            match self.cache.entries.get_mut(key) {
+                Some(entry) => entry.last_used = tick,
+                None => {
+                    let entry = build_chunk(&self.device, points, tick);
+                    self.cache.bytes += entry.bytes;
+                    self.cache.entries.insert(*key, entry);
+                }
+            }
+        }
+
+        let target = self.target.as_ref().expect("target was just created");
         let depth_fix = DMat4::from_cols(
             DVec4::X,
             DVec4::Y,
             DVec4::new(0.0, 0.0, 0.5, 0.0),
             DVec4::new(0.0, 0.0, 0.5, 1.0),
         );
-        let view_proj = (depth_fix * view.view_proj * DMat4::from_translation(eye)).as_mat4();
-        let uniforms = Uniforms {
-            view_proj: view_proj.to_cols_array_2d(),
-            viewport: [width as f32, height as f32, 0.0, 0.0],
+        let viewport = [width as f32, height as f32, 0.0, 0.0];
+        let eye = view.eye;
+        // Maps positions given relative to `offset` to clip space. Vertices are stored relative
+        // to a world point (the eye for the scene, the chunk origin for chunks), so `offset` is
+        // that point.
+        let uniform_for = |offset: DVec3| {
+            let m = (depth_fix * view.view_proj * DMat4::from_translation(offset)).as_mat4();
+            Uniforms {
+                view_proj: m.to_cols_array_2d(),
+                viewport,
+            }
         };
-        let uniform_buffer = self
-            .device
-            .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("render-uniforms"),
-                contents: bytemuck::cast_slice(&[uniforms]),
-                usage: wgpu::BufferUsages::UNIFORM,
-            });
-        let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("render-uniform-bg"),
-            layout: &self.uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buffer.as_entire_binding(),
-            }],
-        });
+        let uniform_bind = |uniforms: Uniforms, label: &str| {
+            let buffer = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some(label),
+                    contents: bytemuck::cast_slice(&[uniforms]),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("render-uniform-bg"),
+                layout: &self.uniform_layout,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: buffer.as_entire_binding(),
+                }],
+            })
+        };
 
+        // Scene geometry is rebased to the eye on the CPU each frame.
+        let scene_bind = uniform_bind(uniform_for(eye), "render-uniforms");
         let rel = |p: DVec3| (p - eye).as_vec3().to_array();
         let zero = [0.0f32; 3];
         let tri_verts: Vec<Vertex> = scene
@@ -415,46 +476,20 @@ impl GpuRenderer {
             .collect();
         // One-pixel points use the point-list pipeline. Larger points become two triangles
         // each, expanded to their square in the vertex shader.
-        let point_verts: Vec<Vertex> = scene
-            .points
-            .iter()
-            .filter(|p| p.size <= 1.0)
-            .map(|p| Vertex {
-                position: rel(p.position),
-                normal: zero,
-                color: unit_color(p.color),
-                corner: [0.0; 2],
-                size: 0.0,
-            })
-            .collect();
-        const SQUARE: [[f32; 2]; 6] = [
-            [-0.5, -0.5],
-            [0.5, -0.5],
-            [0.5, 0.5],
-            [-0.5, -0.5],
-            [0.5, 0.5],
-            [-0.5, 0.5],
-        ];
-        let sprite_verts: Vec<Vertex> = scene
-            .points
-            .iter()
-            .filter(|p| p.size > 1.0)
-            .flat_map(|p| {
-                let position = rel(p.position);
-                let color = unit_color(p.color);
-                SQUARE.map(|corner| Vertex {
-                    position,
-                    normal: zero,
-                    color,
-                    corner,
-                    size: p.size,
-                })
-            })
-            .collect();
+        let (point_verts, sprite_verts) = point_vertices(&scene.points, eye);
         let sprite_buf = vertex_buffer(&self.device, "render-sprite-verts", &sprite_verts);
         let tri_buf = vertex_buffer(&self.device, "render-tri-verts", &tri_verts);
         let line_buf = vertex_buffer(&self.device, "render-line-verts", &line_verts);
         let point_buf = vertex_buffer(&self.device, "render-point-verts", &point_verts);
+
+        // Cached chunks: one uniform per chunk, offset from the eye to the chunk origin.
+        let mut chunk_binds: Vec<(wgpu::BindGroup, &CachedChunk)> = Vec::new();
+        for (key, _) in chunks {
+            if let Some(chunk) = self.cache.entries.get(key) {
+                let bind = uniform_bind(uniform_for(chunk.origin), "render-chunk-uniforms");
+                chunk_binds.push((bind, chunk));
+            }
+        }
 
         let mut encoder = self
             .device
@@ -500,13 +535,180 @@ impl GpuRenderer {
             for (pipeline, buf, count) in draws {
                 if let Some(buf) = buf {
                     pass.set_pipeline(pipeline);
-                    pass.set_bind_group(0, &bind_group, &[]);
+                    pass.set_bind_group(0, &scene_bind, &[]);
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..count as u32, 0..1);
                 }
             }
+            for (bind, chunk) in &chunk_binds {
+                if let Some((buf, count)) = &chunk.points {
+                    pass.set_pipeline(&self.points);
+                    pass.set_bind_group(0, bind, &[]);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..*count, 0..1);
+                }
+                if let Some((buf, count)) = &chunk.sprites {
+                    pass.set_pipeline(&self.triangles);
+                    pass.set_bind_group(0, bind, &[]);
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..*count, 0..1);
+                }
+            }
         }
-        self.read_back(encoder, &target.color, width, height)
+        let image = self.read_back(encoder, &target.color, width, height);
+        self.cache.evict(Some(tick));
+        image
+    }
+}
+
+/// Identifies a point chunk in the GPU cache. See [`GpuRenderer::render_with_chunks`].
+pub type ChunkKey = u64;
+
+/// Default GPU point-buffer budget: 256 MiB.
+const DEFAULT_POINT_BUDGET_BYTES: u64 = 256 << 20;
+
+/// Usage of the GPU point cache.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CacheStats {
+    /// Chunks currently cached.
+    pub chunks: usize,
+    /// Bytes of vertex data held.
+    pub bytes: u64,
+    /// The budget in bytes.
+    pub budget_bytes: u64,
+}
+
+/// One chunk's vertex buffers. Vertices are relative to `origin`, so the buffers stay valid
+/// when the eye moves.
+struct CachedChunk {
+    origin: DVec3,
+    points: Option<(wgpu::Buffer, u32)>,
+    sprites: Option<(wgpu::Buffer, u32)>,
+    bytes: u64,
+    last_used: u64,
+}
+
+struct PointCache {
+    budget: u64,
+    tick: u64,
+    bytes: u64,
+    entries: HashMap<ChunkKey, CachedChunk>,
+}
+
+impl PointCache {
+    fn new(budget: u64) -> Self {
+        Self {
+            budget,
+            tick: 0,
+            bytes: 0,
+            entries: HashMap::new(),
+        }
+    }
+
+    /// Drops least recently used chunks, never one used at `current`, until the cache fits its
+    /// budget or nothing else can be dropped.
+    fn evict(&mut self, current: Option<u64>) {
+        let meta: Vec<(ChunkKey, u64, u64)> = self
+            .entries
+            .iter()
+            .map(|(&k, c)| (k, c.bytes, c.last_used))
+            .collect();
+        for key in choose_evictions(&meta, self.bytes, self.budget, current) {
+            if let Some(c) = self.entries.remove(&key) {
+                self.bytes -= c.bytes;
+            }
+        }
+    }
+}
+
+/// Which chunks to drop, least recently used first, to bring `total` within `budget`.
+/// Each entry is `(key, bytes, last_used)`. Chunks with `last_used == current` are kept.
+fn choose_evictions(
+    entries: &[(ChunkKey, u64, u64)],
+    total: u64,
+    budget: u64,
+    current: Option<u64>,
+) -> Vec<ChunkKey> {
+    let mut order: Vec<&(ChunkKey, u64, u64)> = entries
+        .iter()
+        .filter(|(_, _, used)| Some(*used) != current)
+        .collect();
+    order.sort_by_key(|(_, _, used)| *used);
+    let mut total = total;
+    let mut out = Vec::new();
+    for &&(key, bytes, _) in &order {
+        if total <= budget {
+            break;
+        }
+        total -= bytes;
+        out.push(key);
+    }
+    out
+}
+
+/// Vertices for one-pixel points and for sprites, positioned relative to `origin`.
+fn point_vertices(points: &[ScenePoint], origin: DVec3) -> (Vec<Vertex>, Vec<Vertex>) {
+    let zero = [0.0f32; 3];
+    let rel = |p: DVec3| (p - origin).as_vec3().to_array();
+    let small = points
+        .iter()
+        .filter(|p| p.size <= 1.0)
+        .map(|p| Vertex {
+            position: rel(p.position),
+            normal: zero,
+            color: unit_color(p.color),
+            corner: [0.0; 2],
+            size: 0.0,
+        })
+        .collect();
+    let sprites = points
+        .iter()
+        .filter(|p| p.size > 1.0)
+        .flat_map(|p| sprite_quad(rel(p.position), unit_color(p.color), p.size))
+        .collect();
+    (small, sprites)
+}
+
+/// Two triangles covering a sprite's square, expanded in the vertex shader.
+fn sprite_quad(position: [f32; 3], color: [f32; 4], size: f32) -> [Vertex; 6] {
+    const SQUARE: [[f32; 2]; 6] = [
+        [-0.5, -0.5],
+        [0.5, -0.5],
+        [0.5, 0.5],
+        [-0.5, -0.5],
+        [0.5, 0.5],
+        [-0.5, 0.5],
+    ];
+    SQUARE.map(|corner| Vertex {
+        position,
+        normal: [0.0; 3],
+        color,
+        corner,
+        size,
+    })
+}
+
+/// Builds the vertex buffers for one chunk. Its origin is the centre of its bounds.
+fn build_chunk(device: &wgpu::Device, points: &[ScenePoint], tick: u64) -> CachedChunk {
+    let origin = if points.is_empty() {
+        DVec3::ZERO
+    } else {
+        let (lo, hi) = points.iter().fold(
+            (DVec3::splat(f64::INFINITY), DVec3::splat(f64::NEG_INFINITY)),
+            |(lo, hi), p| (lo.min(p.position), hi.max(p.position)),
+        );
+        (lo + hi) * 0.5
+    };
+    let (small, sprites) = point_vertices(points, origin);
+    let bytes = ((small.len() + sprites.len()) * std::mem::size_of::<Vertex>()) as u64;
+    CachedChunk {
+        origin,
+        points: vertex_buffer(device, "render-chunk-points", &small)
+            .map(|b| (b, small.len() as u32)),
+        sprites: vertex_buffer(device, "render-chunk-sprites", &sprites)
+            .map(|b| (b, sprites.len() as u32)),
+        bytes,
+        last_used: tick,
     }
 }
 
@@ -554,4 +756,31 @@ fn pipeline(
         multiview_mask: None,
         cache: None,
     })
+}
+
+#[cfg(test)]
+mod cache_tests {
+    use super::*;
+
+    #[test]
+    fn evicts_least_recently_used_first_until_within_budget() {
+        // (key, bytes, last_used); total 300 with a budget of 150.
+        let entries = [(1, 100, 1), (2, 100, 3), (3, 100, 2)];
+        assert_eq!(choose_evictions(&entries, 300, 150, Some(4)), vec![1, 3]);
+    }
+
+    #[test]
+    fn chunks_used_this_frame_are_never_evicted() {
+        let entries = [(1, 100, 5), (2, 100, 4)];
+        // Key 1 is in use this frame (tick 5). Only key 2 may go, which is enough.
+        assert_eq!(choose_evictions(&entries, 200, 100, Some(5)), vec![2]);
+        // Both over budget, but only key 2 is evictable, so key 1 stays.
+        assert_eq!(choose_evictions(&entries, 200, 50, Some(5)), vec![2]);
+    }
+
+    #[test]
+    fn nothing_is_evicted_within_budget() {
+        let entries = [(1, 100, 1)];
+        assert!(choose_evictions(&entries, 100, 100, None).is_empty());
+    }
 }

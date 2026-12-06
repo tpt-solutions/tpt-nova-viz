@@ -18,5 +18,7 @@
 mod gpu;
 mod raycast;
 
-pub use gpu::{GpuRenderer, Scene, SceneLine, ScenePoint, SceneTriangle, TARGET_FORMAT};
+pub use gpu::{
+    CacheStats, ChunkKey, GpuRenderer, Scene, SceneLine, ScenePoint, SceneTriangle, TARGET_FORMAT,
+};
 pub use raycast::{RayView, RaycastParams};

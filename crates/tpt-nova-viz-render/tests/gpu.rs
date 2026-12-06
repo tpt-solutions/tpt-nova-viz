@@ -214,3 +214,99 @@ fn large_point_is_a_square_of_pixels() {
     );
     assert!(drawn.iter().all(|p| *p == [0, 0, 255, 255]));
 }
+
+fn grid_points(origin: DVec3, size: f32) -> Vec<ScenePoint> {
+    (0..16)
+        .map(|i| ScenePoint {
+            position: origin + DVec3::new((i % 4) as f64 * 0.5, (i / 4) as f64 * 0.5, 0.0),
+            color: [255, 0, 0, 255],
+            size,
+        })
+        .collect()
+}
+
+#[test]
+fn cached_chunk_draws_the_same_image_as_immediate_points() {
+    let Some(mut r) = renderer() else { return };
+    for size in [1.0f32, 3.0] {
+        let origin = DVec3::new(1000.0, -2000.0, 3000.0);
+        let pts = grid_points(origin, size);
+        let cam = camera(
+            origin + DVec3::new(0.5, 0.5, 6.0),
+            origin + DVec3::new(0.5, 0.5, 0.0),
+        );
+        let mut immediate = scene(BG);
+        immediate.points = pts.clone();
+        let a = r.render(&immediate, &cam, 64, 64).unwrap();
+        let b = r
+            .render_with_chunks(&scene(BG), &[(100 + size as u64, &pts)], &cam, 64, 64)
+            .unwrap();
+        assert!(!count_not(&a, BG).is_empty(), "size {size}: nothing drawn");
+        assert_eq!(
+            a.pixels, b.pixels,
+            "size {size}: cached and immediate differ"
+        );
+    }
+}
+
+#[test]
+fn cached_chunk_is_reused_and_moves_with_the_eye() {
+    let Some(mut r) = renderer() else { return };
+    let origin = DVec3::new(-500.0, 40.0, 0.0);
+    let pts = grid_points(origin, 1.0);
+    let before = r.cache_stats();
+    let cam_a = camera(
+        origin + DVec3::new(0.5, 0.5, 6.0),
+        origin + DVec3::new(0.5, 0.5, 0.0),
+    );
+    let a = r
+        .render_with_chunks(&scene(BG), &[(42, &pts)], &cam_a, 48, 48)
+        .unwrap();
+    assert_eq!(r.cache_stats().chunks, before.chunks + 1);
+    // Same key, no points passed: the buffers are reused.
+    let cam_b = camera(
+        origin + DVec3::new(0.5, 0.5, 6.0),
+        origin + DVec3::new(0.5, 0.5, 0.0),
+    );
+    let b = r
+        .render_with_chunks(&scene(BG), &[(42, &[])], &cam_b, 48, 48)
+        .unwrap();
+    assert_eq!(a.pixels, b.pixels, "reused chunk draws the same frame");
+    assert_eq!(r.cache_stats().chunks, before.chunks + 1);
+    // Moving the eye sideways still shows the points at the right place.
+    let cam_c = camera(
+        origin + DVec3::new(3.0, 0.5, 6.0),
+        origin + DVec3::new(0.5, 0.5, 0.0),
+    );
+    let c = r
+        .render_with_chunks(&scene(BG), &[(42, &[])], &cam_c, 48, 48)
+        .unwrap();
+    assert_ne!(
+        a.pixels, c.pixels,
+        "the view changed, so the frame must too"
+    );
+    assert!(!count_not(&c, BG).is_empty());
+}
+
+#[test]
+fn budget_evicts_chunks_not_used_this_frame() {
+    let Some(mut r) = renderer() else { return };
+    let cam = camera(DVec3::new(0.0, 0.0, 6.0), DVec3::ZERO);
+    let a = grid_points(DVec3::ZERO, 1.0);
+    let b = grid_points(DVec3::new(10.0, 0.0, 0.0), 1.0);
+    // Each chunk is 16 small points, 16 * 52 bytes. A budget of one chunk keeps only the
+    // chunk used in the latest frame.
+    let one_chunk = 16 * 52;
+    r.set_point_budget(one_chunk);
+    r.render_with_chunks(&scene(BG), &[(1, &a)], &cam, 32, 32)
+        .unwrap();
+    r.render_with_chunks(&scene(BG), &[(2, &b)], &cam, 32, 32)
+        .unwrap();
+    let stats = r.cache_stats();
+    assert_eq!(stats.chunks, 1, "{stats:?}");
+    assert!(stats.bytes <= one_chunk, "{stats:?}");
+    // A frame that needs both keeps both, even though that exceeds the budget.
+    r.render_with_chunks(&scene(BG), &[(1, &a), (2, &b)], &cam, 32, 32)
+        .unwrap();
+    assert_eq!(r.cache_stats().chunks, 2);
+}

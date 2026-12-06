@@ -25,6 +25,7 @@ Both produce the same node layout and use the same screen-space-error selection 
 - `pointcloud_lod_system` recomputes each cloud's selection, and `pointcloud_stream_system` makes selected nodes resident up to a per-tick load budget. `pointcloud_cleanup_system` evicts least-recently-used nodes beyond the point budget.
 - `ChunkStore` writes each node's points to one file and reads them back, with validation of headers and lengths. `StreamState` keeps only the node hierarchy in memory and reads node points back from the store when they become resident.
 - `PointCloudLodDriver` runs the LOD pass as a registered `tpt_nova_drivers::Driver`.
+- With the `render` feature, `pointcloud_chunks` gives each selected node's drawn points as cacheable chunks for `GpuRenderer::render_with_chunks`, which keeps their buffers on the GPU between frames under a byte budget.
 - With the `render` feature, `pointcloud_scene` builds a `tpt_nova_viz_render::Scene` from each cloud's selected, resident points, coloured and sized by the cloud's style. Draw it with `GpuRenderer`. The feature is off by default so the crate builds without wgpu.
 
 ## Colour

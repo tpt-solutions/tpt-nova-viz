@@ -6,9 +6,20 @@
 //! points of each cloud's selected nodes that are resident now, coloured by the cloud's
 //! [`ColorMode`](crate::ColorMode) and sized by its `point_size`.
 use crate::{map_colors, ChunkStreamer, Point, PointCloud};
-use tpt_nova_ecs::World;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use tpt_nova_ecs::{Entity, World};
 use tpt_nova_viz_core::DVec3;
-use tpt_nova_viz_render::{Scene, ScenePoint};
+use tpt_nova_viz_render::{ChunkKey, Scene, ScenePoint};
+
+/// Detail weights are quantised to this many steps. A node's drawn points change only when its
+/// quantised weight does, so a chunk can be cached under that weight.
+const WEIGHT_STEPS: f32 = 16.0;
+
+/// Rounds a detail weight to the nearest step.
+fn quantise(w: f32) -> f32 {
+    (w.clamp(0.0, 1.0) * WEIGHT_STEPS).round() / WEIGHT_STEPS
+}
 
 /// Whether a point is drawn at detail weight `w`. The choice depends only on the position, so
 /// a point keeps the same decision from frame to frame. As `w` falls, the drawn set shrinks
@@ -32,6 +43,62 @@ fn unit_hash(p: DVec3) -> f64 {
     h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
     h ^= h >> 33;
     (h >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// Stable cache key for one node's drawn points. It covers everything that changes those points:
+/// the entity, the node, the quantised weight, and the cloud's style.
+fn chunk_key(entity: Entity, node: usize, weight: f32, pc: &PointCloud) -> ChunkKey {
+    let mut h = DefaultHasher::new();
+    (entity.index, entity.generation, node as u64).hash(&mut h);
+    ((weight * WEIGHT_STEPS).round() as u32).hash(&mut h);
+    pc.point_size.to_bits().hash(&mut h);
+    format!("{:?}", pc.color_mode).hash(&mut h);
+    for v in [pc.bounds.min, pc.bounds.max] {
+        [v.x.to_bits(), v.y.to_bits(), v.z.to_bits()].hash(&mut h);
+    }
+    h.finish()
+}
+
+/// The drawn points of each selected, resident node, as cacheable chunks. Pass them to
+/// `GpuRenderer::render_with_chunks` with a scene that holds no points. The cache then keeps
+/// each chunk's buffers on the GPU across frames. The CPU still selects and colours points each
+/// frame, so this saves uploads, not CPU work.
+pub fn pointcloud_chunks(world: &World) -> Vec<(ChunkKey, Vec<ScenePoint>)> {
+    let mut out = Vec::new();
+    let Some(streamer) = world.resource::<ChunkStreamer>() else {
+        return out;
+    };
+    for (&entity, state) in &streamer.clouds {
+        let Some(pc) = world.get_component::<PointCloud>(entity) else {
+            continue;
+        };
+        for sel in &state.selected {
+            let Some(points) = state.node_points(sel.node) else {
+                continue;
+            };
+            let w = quantise(sel.detail_weight);
+            if w <= 0.0 {
+                continue;
+            }
+            let kept: Vec<Point> = points
+                .iter()
+                .copied()
+                .filter(|p| keep(p.position, w))
+                .collect();
+            let colors = map_colors(&kept, pc.color_mode, &pc.bounds);
+            let drawn = kept
+                .iter()
+                .zip(colors)
+                .map(|(p, c)| ScenePoint {
+                    position: p.position,
+                    color: c.to_rgba8(),
+                    size: pc.point_size,
+                })
+                .collect();
+            out.push((chunk_key(entity, sel.node, w, pc), drawn));
+        }
+    }
+    out
 }
 
 /// Builds the scene for this frame. Returns an empty scene (with `background`) when no
@@ -77,7 +144,7 @@ pub fn pointcloud_scene_with_budget(
         let kept: Vec<Point> = points
             .iter()
             .copied()
-            .filter(|p| keep(p.position, weight))
+            .filter(|p| keep(p.position, quantise(weight)))
             .take(remaining)
             .collect();
         remaining -= kept.len();
@@ -201,6 +268,28 @@ mod tests {
         assert_eq!(capped.points.len(), 50);
         let none = pointcloud_scene_with_budget(&world, [0, 0, 0, 255], 0);
         assert!(none.points.is_empty());
+    }
+
+    #[test]
+    fn chunks_match_the_scene_points_and_keys_follow_the_weight() {
+        let (mut world, _) = world_with_cloud("chunks", 1.0);
+        pointcloud_lod_system(&mut world);
+        pointcloud_stream_system(&mut world);
+        let scene = pointcloud_scene(&world, [0, 0, 0, 255]);
+        let chunks = pointcloud_chunks(&world);
+        let total: usize = chunks.iter().map(|(_, pts)| pts.len()).sum();
+        assert_eq!(total, scene.points.len());
+        let mut keys: Vec<ChunkKey> = chunks.iter().map(|(k, _)| *k).collect();
+        keys.sort_unstable();
+        keys.dedup();
+        assert_eq!(
+            keys.len(),
+            chunks.len(),
+            "keys must be unique per node and weight"
+        );
+        // Quantisation: nearby weights share a step, distant ones do not.
+        assert_eq!(quantise(0.501), quantise(0.499));
+        assert_ne!(quantise(0.2), quantise(0.8));
     }
 
     #[test]
