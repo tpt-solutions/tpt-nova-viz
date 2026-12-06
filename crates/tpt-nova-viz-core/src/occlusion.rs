@@ -9,7 +9,7 @@
 //!
 //! Only perspective views are culled. Under an orthographic projection every depth is equal, so
 //! nothing is culled.
-use tpt_nova_viz_core::{Aabb, DMat4, DVec2, DVec3, ViewParams};
+use crate::{Aabb, DMat4, DVec2, DVec3, ViewParams};
 
 /// Default grid size per axis.
 pub const DEFAULT_GRID: usize = 128;
@@ -108,6 +108,23 @@ impl OcclusionMap {
         }
     }
 
+    /// Whether the point `p` is behind solid geometry. This is conservative: it is `true` only
+    /// when the cell at `p` is fully covered by a surface nearer than `p`. A point off screen,
+    /// or behind the eye, is never hidden.
+    pub fn hides_point(&self, p: DVec3) -> bool {
+        let c = self.view_proj * p.extend(1.0);
+        if c.w <= 1e-12 {
+            return false;
+        }
+        let (x, y) = (c.x / c.w, c.y / c.w);
+        if !(-1.0..=1.0).contains(&x) || !(-1.0..=1.0).contains(&y) {
+            return false;
+        }
+        let n = self.n;
+        let far = self.far[cell_index(y, n) * n + cell_index(x, n)];
+        far.partial_cmp(&c.w) == Some(std::cmp::Ordering::Less)
+    }
+
     /// Whether the box is hidden by the occluders. Boxes that reach behind the eye, or that
     /// lie wholly off screen, are never culled.
     pub fn occludes(&self, bounds: &Aabb) -> bool {
@@ -155,7 +172,7 @@ fn cell_edge(i: usize, n: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tpt_nova_viz_core::DMat4;
+    use crate::DMat4;
 
     /// Camera at +Z looking at the origin, 60 degree vertical field of view.
     fn view() -> ViewParams {

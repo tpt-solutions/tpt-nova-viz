@@ -9,7 +9,9 @@ use skrifa::instance::{LocationRef, Size};
 use skrifa::outline::{DrawSettings, OutlinePen};
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 use std::borrow::Cow;
-use tpt_nova_viz_core::{project_to_pixels, DMat4, DVec2, DVec3, RgbaImage, VizError, VizResult};
+use tpt_nova_viz_core::{
+    project_to_pixels, DMat4, DVec2, DVec3, OcclusionMap, RgbaImage, VizError, VizResult,
+};
 use zeno::{Command, Mask, Point as ZPoint};
 
 static BUNDLED: &[u8] = include_bytes!("../assets/Roboto-Variable.ttf");
@@ -210,6 +212,23 @@ pub fn draw_label_at(
     true
 }
 
+/// Like [`draw_label_at`], but draws nothing when the anchor is behind solid geometry in
+/// `occluders`. The test is conservative: a label is hidden only when it is certainly behind a
+/// nearer surface. `occluders` must be built from the same `view_proj`.
+pub fn draw_label_at_depth(
+    img: &mut RgbaImage,
+    view_proj: DMat4,
+    anchor: DVec3,
+    label: &Label,
+    rgba: [u8; 4],
+    occluders: &OcclusionMap,
+) -> bool {
+    if occluders.hides_point(anchor) {
+        return false;
+    }
+    draw_label_at(img, view_proj, anchor, label, rgba)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -329,5 +348,50 @@ mod tests {
             [255; 4]
         ));
         assert!(img.pixels.iter().all(|&v| v == 0));
+    }
+    #[test]
+    fn a_label_behind_a_wall_is_not_drawn_and_one_in_front_is_drawn() {
+        let f = font();
+        let l = rasterize(&f, "Tag", 16.0).unwrap();
+        let eye = DVec3::new(0.0, 0.0, 5.0);
+        let view_proj = DMat4::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
+            * DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
+        let view = tpt_nova_viz_core::ViewParams {
+            eye,
+            view_proj,
+            fov_y: 1.0,
+            viewport_height_px: 100.0,
+        };
+        // A wall at z = 2, between the eye (z = 5) and the origin, covering the view.
+        let wall = |z: f64| {
+            let (a, b, c, d) = (
+                DVec3::new(-50.0, -50.0, z),
+                DVec3::new(50.0, -50.0, z),
+                DVec3::new(50.0, 50.0, z),
+                DVec3::new(-50.0, 50.0, z),
+            );
+            vec![[a, b, c], [a, c, d]]
+        };
+        let front = OcclusionMap::build(&wall(2.0), &view, 32);
+        let mut img = blank(100, 100);
+        // Anchors off the wall's diagonal seam. The anchor at z = -1 is behind the wall.
+        assert!(!draw_label_at_depth(
+            &mut img,
+            view_proj,
+            DVec3::new(1.0, -0.5, -1.0),
+            &l,
+            [255; 4],
+            &front
+        ));
+        assert!(img.pixels.iter().all(|&v| v == 0));
+        // An anchor in front of the wall (z = 3) is drawn.
+        assert!(draw_label_at_depth(
+            &mut img,
+            view_proj,
+            DVec3::new(1.0, -0.5, 3.0),
+            &l,
+            [255; 4],
+            &front
+        ));
     }
 }

@@ -17,7 +17,7 @@
 
 - Text in the overlay from `render_annotation`: `Text` annotations still produce no markup. Labels are drawn with `draw_label_at`.
 - A glyph atlas or cache. Labels are rasterised on each call.
-- Depth-tested rendering: the overlay ignores depth.
+- Depth-tested rendering: lines from `render_annotation` ignore depth. Labels can be depth-tested with `draw_label_at_depth`, which hides a label whose anchor is certainly behind solid geometry (conservative, anchor only).
 - Callout elbow routing.
 - The `annotation_render_driver`.
 

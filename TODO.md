@@ -88,7 +88,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] 3D text with billboarding. (Decided: Roboto under the SIL OFL, bundled with its licence in `crates/tpt-nova-viz-annotate/assets/`. `label` rasterises text with `skrifa` outlines and `zeno` coverage, and `draw_label_at` draws it screen-aligned, centred above the projected anchor. Tested, and a sample was checked visually. Labels are CPU-drawn per call with no glyph atlas, and they ignore depth.)
 - [x] Arrow and callout rendering. (CPU line overlay via `render_annotation`: arrow heads and leaders. Elbow routing for callouts is not applied.)
 - [x] Cloud and polyline markup. (CPU line overlay via `render_annotation`.)
-- [ ] Depth-tested rendering (`annotation_render_system`). (The CPU overlay ignores depth; a depth test needs the renderer's depth buffer.)
+- [ ] Depth-tested rendering (`annotation_render_system`). (Partial: `draw_label_at_depth` hides a label whose anchor is behind solid geometry. The test uses the conservative `OcclusionMap` in `tpt-nova-viz-core`, not the renderer's depth buffer, and it checks only the anchor point. Line overlays from `render_annotation` still ignore depth.)
 - [x] Create/edit/delete input (`annotation_input_system`, `AnnotationCommand`). (Command API; device binding is up to the host.)
 - [x] Layer visibility and locking (`annotation_layer_system`).
 - [x] Annotation locking to prevent accidental edits (`set_annotation_locked` to unlock).
