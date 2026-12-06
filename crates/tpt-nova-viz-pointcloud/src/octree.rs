@@ -202,12 +202,21 @@ impl OctreeIndex {
     /// Reduces the full point range of `node` to the points drawn for it, using the same
     /// stride as [`Octree::representative`].
     pub fn representative_of(&self, node: usize, points: Vec<Point>) -> Vec<Point> {
-        let stride = if self.nodes[node].is_leaf() {
+        points
+            .into_iter()
+            .step_by(self.representative_stride(node))
+            .collect()
+    }
+
+    /// Step between the points drawn for `node` in its stored order: 1 for a leaf, and otherwise
+    /// the number of points divided into at most `max_points_per_chunk` strides.
+    pub fn representative_stride(&self, node: usize) -> usize {
+        let n = &self.nodes[node];
+        if n.is_leaf() {
             1
         } else {
-            points.len().div_ceil(self.max_points_per_chunk).max(1)
-        };
-        points.into_iter().step_by(stride).collect()
+            n.range.len().div_ceil(self.max_points_per_chunk).max(1)
+        }
     }
 
     pub fn select(&self, view: &ViewParams, settings: LodSettings) -> Vec<LodSelection> {

@@ -84,6 +84,13 @@ impl ChunkStore {
 
     /// Reads chunk `id` back. Fails on missing files, bad headers, or truncated data.
     pub fn read(&self, id: ChunkId) -> VizResult<Vec<Point>> {
+        self.read_strided(id, 1)
+    }
+
+    /// Reads every `stride`-th point of chunk `id`, starting with the first. Only those points
+    /// are decoded, so a node that keeps one point in eight costs an eighth of the decoding.
+    pub fn read_strided(&self, id: ChunkId, stride: usize) -> VizResult<Vec<Point>> {
+        let stride = stride.max(1);
         let bytes = fs::read(self.path(id))?;
         if bytes.len() < HEADER_LEN || &bytes[0..4] != MAGIC {
             return Err(VizError::Format(format!(
@@ -113,6 +120,7 @@ impl ChunkStore {
             .as_chunks::<POINT_LEN>()
             .0
             .iter()
+            .step_by(stride)
             .map(|b| decode_point(b))
             .collect())
     }
@@ -211,5 +219,32 @@ mod tests {
         let bytes = fs::read(&path).unwrap();
         fs::write(&path, &bytes[..bytes.len() - 1]).unwrap();
         assert!(matches!(store.read(ChunkId(5)), Err(VizError::Format(_))));
+    }
+}
+
+#[cfg(test)]
+mod strided_tests {
+    use super::*;
+    use tpt_nova_viz_core::DVec3;
+
+    #[test]
+    fn strided_read_is_every_nth_point_of_the_full_read() {
+        let dir = std::env::temp_dir().join(format!("tpt-strided-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let store = ChunkStore::open(dir.clone()).unwrap();
+        let points: Vec<Point> = (0..101)
+            .map(|i| Point::at(DVec3::new(f64::from(i), 0.5, -1.0)))
+            .collect();
+        store.write(ChunkId(7), &points).unwrap();
+        let full = store.read(ChunkId(7)).unwrap();
+        assert_eq!(full, points);
+        for stride in [1, 2, 8, 101, 500] {
+            let strided = store.read_strided(ChunkId(7), stride).unwrap();
+            let expected: Vec<Point> = full.iter().copied().step_by(stride).collect();
+            assert_eq!(strided, expected, "stride {stride}");
+        }
+        // A stride of zero is treated as one, not as an error.
+        assert_eq!(store.read_strided(ChunkId(7), 0).unwrap(), full);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

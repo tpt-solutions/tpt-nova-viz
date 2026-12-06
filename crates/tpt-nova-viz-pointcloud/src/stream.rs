@@ -150,9 +150,9 @@ pub fn pointcloud_stream_system(world: &mut World) {
                     *last = tick;
                 } else if budget > 0 {
                     budget -= 1;
-                    match state.store.read(ChunkId(node as u64)) {
-                        Ok(points) => {
-                            let mut points = state.index.representative_of(node, points);
+                    let stride = state.index.representative_stride(node);
+                    match state.store.read_strided(ChunkId(node as u64), stride) {
+                        Ok(mut points) => {
                             sort_by_hash(&mut points);
                             state.cache.insert(node, points);
                             state.resident.insert(node, tick);

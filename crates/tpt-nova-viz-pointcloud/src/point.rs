@@ -14,9 +14,10 @@ pub(crate) fn unit_hash(p: DVec3) -> f64 {
     (h >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// Sorts points by [`unit_hash`] of their position, ascending.
+/// Sorts points by [`unit_hash`] of their position, ascending. Each hash is computed once. The
+/// hash is in `[0, 1)`, so its bit pattern orders the same way its value does.
 pub(crate) fn sort_by_hash(points: &mut [Point]) {
-    points.sort_by(|a, b| unit_hash(a.position).total_cmp(&unit_hash(b.position)));
+    points.sort_by_cached_key(|p| unit_hash(p.position).to_bits());
 }
 
 /// One LiDAR/scan sample. Positions are kept in `f64`.
@@ -64,5 +65,27 @@ impl PointCloudFormat {
             "e57" => Some(Self::E57),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hash_sort_matches_the_comparator_order_and_is_ascending() {
+        let mut pts: Vec<Point> = (0..5_000)
+            .map(|i| {
+                let f = i as f64;
+                Point::at(DVec3::new(f.sin() * 1e3, (f * 0.37).cos() * 1e3, f * 0.001))
+            })
+            .collect();
+        let mut reference = pts.clone();
+        reference.sort_by(|a, b| unit_hash(a.position).total_cmp(&unit_hash(b.position)));
+        sort_by_hash(&mut pts);
+        assert_eq!(pts, reference);
+        assert!(pts
+            .windows(2)
+            .all(|w| unit_hash(w[0].position) <= unit_hash(w[1].position)));
     }
 }
