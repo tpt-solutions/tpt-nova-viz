@@ -8,7 +8,8 @@
 //! LAS, via the `laz` crate) and E57 (via the `e57` crate, path-based through [`load_file`]).
 //! Streaming pages node points in from the chunk store and releases them on eviction, so the
 //! resident point budget bounds memory. GPU point rendering lives in `tpt-nova-viz-render`.
-//! Building the octree still needs the whole input in memory once.
+//! [`partition_file`] handles inputs larger than RAM: it streams the file into grid buckets on
+//! disk, then builds one bucket's octree at a time with [`Partition::states`].
 
 mod chunk_store;
 mod color;
@@ -19,6 +20,7 @@ mod generator;
 mod kdtree;
 mod loader;
 mod octree;
+mod partition;
 mod point;
 mod stream;
 
@@ -33,6 +35,7 @@ pub use loader::{
     LasLoader, LoadStrategy, PointLoader,
 };
 pub use octree::{LodSelection, LodSettings, Octree, OctreeIndex, OctreeNode};
+pub use partition::{partition_file, Bucket, BucketStates, Partition, PartitionOptions};
 pub use point::{ChunkId, Point, PointCloudFormat};
 pub use stream::{
     pointcloud_cleanup_system, pointcloud_lod_system, pointcloud_stream_system, ChunkStreamer,

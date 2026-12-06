@@ -15,7 +15,33 @@ use tpt_nova_viz_core::{DVec3, VizError, VizResult};
 const MAGIC: &[u8; 4] = b"TPTC";
 const VERSION: u32 = 1;
 const HEADER_LEN: usize = 4 + 4 + 8;
-const POINT_LEN: usize = 3 * 8 + 2 + 1 + 3;
+/// Bytes per point in the chunk format: three `f64`, `u16`, `u8`, three `u8`.
+pub(crate) const POINT_LEN: usize = 3 * 8 + 2 + 1 + 3;
+
+/// Appends one point in the chunk format.
+pub(crate) fn encode_point(p: &Point, out: &mut Vec<u8>) {
+    out.extend_from_slice(&p.position.x.to_le_bytes());
+    out.extend_from_slice(&p.position.y.to_le_bytes());
+    out.extend_from_slice(&p.position.z.to_le_bytes());
+    out.extend_from_slice(&p.intensity.to_le_bytes());
+    out.push(p.classification);
+    out.extend_from_slice(&p.rgb);
+}
+
+/// Decodes one point from exactly `POINT_LEN` bytes.
+pub(crate) fn decode_point(b: &[u8]) -> Point {
+    let f64_at = |at: usize| {
+        let mut v = [0u8; 8];
+        v.copy_from_slice(&b[at..at + 8]);
+        f64::from_le_bytes(v)
+    };
+    Point {
+        position: DVec3::new(f64_at(0), f64_at(8), f64_at(16)),
+        intensity: u16::from_le_bytes([b[24], b[25]]),
+        classification: b[26],
+        rgb: [b[27], b[28], b[29]],
+    }
+}
 
 /// Directory of chunk files, one per tree node.
 #[derive(Debug, Clone)]
@@ -50,12 +76,7 @@ impl ChunkStore {
         buf.extend_from_slice(&VERSION.to_le_bytes());
         buf.extend_from_slice(&(points.len() as u64).to_le_bytes());
         for p in points {
-            buf.extend_from_slice(&p.position.x.to_le_bytes());
-            buf.extend_from_slice(&p.position.y.to_le_bytes());
-            buf.extend_from_slice(&p.position.z.to_le_bytes());
-            buf.extend_from_slice(&p.intensity.to_le_bytes());
-            buf.push(p.classification);
-            buf.extend_from_slice(&p.rgb);
+            encode_point(p, &mut buf);
         }
         fs::write(self.path(id), buf)?;
         Ok(())
@@ -88,21 +109,11 @@ impl ChunkStore {
                 bytes.len()
             )));
         }
-        let f64_at = |at: usize| {
-            let mut b = [0u8; 8];
-            b.copy_from_slice(&bytes[at..at + 8]);
-            f64::from_le_bytes(b)
-        };
-        Ok((0..count)
-            .map(|i| {
-                let at = HEADER_LEN + i * POINT_LEN;
-                Point {
-                    position: DVec3::new(f64_at(at), f64_at(at + 8), f64_at(at + 16)),
-                    intensity: u16::from_le_bytes([bytes[at + 24], bytes[at + 25]]),
-                    classification: bytes[at + 26],
-                    rgb: [bytes[at + 27], bytes[at + 28], bytes[at + 29]],
-                }
-            })
+        Ok(bytes[HEADER_LEN..]
+            .as_chunks::<POINT_LEN>()
+            .0
+            .iter()
+            .map(|b| decode_point(b))
             .collect())
     }
 
