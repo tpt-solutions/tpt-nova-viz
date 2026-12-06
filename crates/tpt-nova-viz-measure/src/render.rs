@@ -3,9 +3,12 @@
 //!
 //! Angles draw their two legs and an arc at the vertex; areas draw the closed outline; distance
 //! draws the points as an open polyline; radius and diameter draw the circle through their three
-//! points. Text labels are not drawn yet: they need a font.
-use crate::components::{Measurement, MeasurementKind};
-use tpt_nova_viz_core::{draw_world_polyline, DMat4, DVec3, Dash, RgbaImage};
+//! points. [`render_measurement_label`] draws the value as text.
+use crate::components::{format_value, Measurement, MeasurementKind};
+use tpt_nova_viz_annotate::{draw_label_at, draw_label_at_depth, rasterize, LabelFont};
+use tpt_nova_viz_core::{
+    draw_world_polyline, DMat4, DVec3, Dash, OcclusionMap, RgbaImage, VizResult,
+};
 
 /// Segments used to approximate an arc or circle.
 const ARC_SEGMENTS: usize = 48;
@@ -92,11 +95,61 @@ pub fn render_measurement(
     }
 }
 
+/// The point the value text is centred on: the midpoint of a distance, the vertex of an angle,
+/// and the centroid of the defining points for area, radius and diameter. `None` when there
+/// are no points.
+pub fn label_anchor(m: &Measurement) -> Option<DVec3> {
+    let pts = &m.points;
+    match m.kind {
+        MeasurementKind::Distance => {
+            let (first, last) = (pts.first()?, pts.last()?);
+            Some((*first + *last) * 0.5)
+        }
+        MeasurementKind::Angle => pts.get(1).copied(),
+        _ => {
+            if pts.is_empty() {
+                return None;
+            }
+            Some(pts.iter().copied().sum::<DVec3>() / pts.len() as f64)
+        }
+    }
+}
+
+/// Draws the value of `m` as text, centred above [`label_anchor`]. The text is the value
+/// formatted to `precision` decimal places with its unit, rasterised with `font` at `px` pixels.
+/// Hidden measurements draw nothing. With `occluders`, a label whose anchor is behind solid
+/// geometry is skipped, as in [`draw_label_at_depth`].
+#[allow(clippy::too_many_arguments)]
+pub fn render_measurement_label(
+    img: &mut RgbaImage,
+    view_proj: DMat4,
+    m: &Measurement,
+    font: &LabelFont,
+    px: f32,
+    precision: u32,
+    rgba: [u8; 4],
+    occluders: Option<&OcclusionMap>,
+) -> VizResult<bool> {
+    if !m.visible || !m.value.is_finite() {
+        return Ok(false);
+    }
+    let Some(anchor) = label_anchor(m) else {
+        return Ok(false);
+    };
+    let text = format_value(m.value, m.unit, precision);
+    let label = rasterize(font, &text, px)?;
+    let drawn = match occluders {
+        Some(occ) => draw_label_at_depth(img, view_proj, anchor, &label, rgba, occ),
+        None => draw_label_at(img, view_proj, anchor, &label, rgba),
+    };
+    Ok(drawn)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::components::MeasurementUnit;
-    use tpt_nova_viz_core::DVec3;
+    use tpt_nova_viz_core::{DMat4, DVec3};
 
     fn ortho() -> DMat4 {
         DMat4::orthographic_rh(0.0, 10.0, 0.0, 10.0, -1.0, 1.0)
@@ -210,5 +263,117 @@ mod tests {
         );
         render_measurement(&mut img, ortho(), &volume, [255; 4], None);
         assert_eq!(count_set(&img), 0);
+    }
+
+    fn label_font() -> LabelFont {
+        LabelFont::bundled().expect("bundled font loads")
+    }
+
+    #[test]
+    fn label_anchor_is_the_midpoint_of_a_distance_and_the_vertex_of_an_angle() {
+        let d = Measurement::new(
+            MeasurementKind::Distance,
+            MeasurementUnit::Meters,
+            vec![DVec3::new(0.0, 0.0, 0.0), DVec3::new(4.0, 2.0, 0.0)],
+        );
+        assert_eq!(label_anchor(&d), Some(DVec3::new(2.0, 1.0, 0.0)));
+        let a = Measurement::new(
+            MeasurementKind::Angle,
+            MeasurementUnit::Degrees,
+            vec![
+                DVec3::new(1.0, 0.0, 0.0),
+                DVec3::new(0.0, 0.0, 0.0),
+                DVec3::new(0.0, 1.0, 0.0),
+            ],
+        );
+        assert_eq!(label_anchor(&a), Some(DVec3::ZERO));
+        let empty = Measurement::new(MeasurementKind::Area, MeasurementUnit::SquareMeters, vec![]);
+        assert_eq!(label_anchor(&empty), None);
+    }
+
+    #[test]
+    fn value_text_is_drawn_above_the_measured_span() {
+        let m = Measurement::new(
+            MeasurementKind::Distance,
+            MeasurementUnit::Meters,
+            vec![DVec3::new(16.0, 32.0, 0.0), DVec3::new(48.0, 32.0, 0.0)],
+        );
+        let ortho = DMat4::orthographic_rh(0.0, 64.0, 0.0, 64.0, -1.0, 1.0);
+        let mut img = RgbaImage::new(64, 64);
+        let drawn = render_measurement_label(
+            &mut img,
+            ortho,
+            &m,
+            &label_font(),
+            12.0,
+            2,
+            [255, 255, 255, 255],
+            None,
+        )
+        .unwrap();
+        assert!(drawn);
+        // The anchor is at row 32. Image rows grow downwards, so text above it has smaller rows.
+        let rows_with_ink: Vec<u32> = (0..64)
+            .filter(|&y| (0..64).any(|x| img.get(x, y)[3] != 0))
+            .collect();
+        assert!(!rows_with_ink.is_empty());
+        assert!(rows_with_ink.iter().all(|&y| y < 32), "{rows_with_ink:?}");
+    }
+
+    #[test]
+    fn hidden_measurements_draw_no_text() {
+        let mut m = Measurement::new(
+            MeasurementKind::Distance,
+            MeasurementUnit::Meters,
+            vec![DVec3::new(16.0, 32.0, 0.0), DVec3::new(48.0, 32.0, 0.0)],
+        );
+        m.visible = false;
+        let ortho = DMat4::orthographic_rh(0.0, 64.0, 0.0, 64.0, -1.0, 1.0);
+        let mut img = RgbaImage::new(64, 64);
+        let drawn =
+            render_measurement_label(&mut img, ortho, &m, &label_font(), 12.0, 2, [255; 4], None)
+                .unwrap();
+        assert!(!drawn);
+        assert!(img.pixels.iter().all(|&v| v == 0));
+    }
+
+    #[test]
+    fn label_behind_solid_geometry_is_skipped() {
+        use tpt_nova_viz_core::{OcclusionMap, ViewParams};
+        let eye = DVec3::new(0.0, 0.0, 10.0);
+        let view_proj = DMat4::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e4)
+            * DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
+        let view = ViewParams {
+            eye,
+            view_proj,
+            fov_y: 60f64.to_radians(),
+            viewport_height_px: 128.0,
+        };
+        // A wall at z = 0 covers the middle of the view. The measured span is at z = -2.
+        let wall = [[
+            DVec3::new(-10.0, -10.0, 0.0),
+            DVec3::new(10.0, -10.0, 0.0),
+            DVec3::new(0.0, 10.0, 0.0),
+        ]];
+        let occ = OcclusionMap::build(&wall, &view, 128);
+        let m = Measurement::new(
+            MeasurementKind::Distance,
+            MeasurementUnit::Meters,
+            vec![DVec3::new(-1.0, 0.0, -2.0), DVec3::new(1.0, 0.0, -2.0)],
+        );
+        let mut img = RgbaImage::new(128, 128);
+        let drawn = render_measurement_label(
+            &mut img,
+            view_proj,
+            &m,
+            &label_font(),
+            12.0,
+            2,
+            [255; 4],
+            Some(&occ),
+        )
+        .unwrap();
+        assert!(!drawn);
+        assert!(img.pixels.iter().all(|&v| v == 0));
     }
 }

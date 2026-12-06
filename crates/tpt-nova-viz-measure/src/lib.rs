@@ -16,7 +16,7 @@ mod render;
 mod snap;
 mod systems;
 
-pub use render::render_measurement;
+pub use render::{label_anchor, render_measurement, render_measurement_label};
 
 pub use calc::{
     angle_between_lines, angle_three_point, circle_radius, closest_point_on_triangle, polygon_area,

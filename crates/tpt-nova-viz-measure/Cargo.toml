@@ -12,6 +12,7 @@ categories = ["science", "mathematics"]
 
 [dependencies]
 tpt-nova-viz-core.workspace = true
+tpt-nova-viz-annotate.workspace = true
 tpt-nova-ecs.workspace = true
 tpt-nova-drivers.workspace = true
 serde.workspace = true

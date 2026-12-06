@@ -76,7 +76,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Radius and diameter (three-point circle).
 - [x] `f64` math throughout; unit conversion tests.
 - [x] Real-time update (`measurement_update_system`).
-- [ ] Rendering of lines, arcs, labels (`measurement_render_system`). (`render_measurement` draws lines, angle arcs and radius circles on the CPU. Text labels are not drawn.)
+- [ ] Rendering of lines, arcs, labels (`measurement_render_system`). (`render_measurement` draws lines, angle arcs and radius circles on the CPU. `render_measurement_label` draws the value as text above the measurement, using the bundled font from `tpt-nova-viz-annotate`, and can skip labels behind solid geometry. It rasterises the text on each call. There is no ECS system.)
 - [x] Point placement (`measurement_input_system`) from a resolved world point. (Binding to mouse or touch is up to the host; no device code in this crate.)
 - [x] Snap-to-surface (`snap_to_surface`).
 - [x] Measurement history and JSON export.
