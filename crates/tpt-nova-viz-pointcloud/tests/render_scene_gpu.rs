@@ -5,11 +5,12 @@
 use tpt_nova_ecs::World;
 use tpt_nova_viz_core::{Aabb, Color, DMat4, DVec3, ViewParams};
 use tpt_nova_viz_pointcloud::{
-    pointcloud_chunks, pointcloud_cleanup_system, pointcloud_lod_system, pointcloud_scene,
-    pointcloud_stream_system, ChunkStore, ChunkStreamer, ColorMode, LodSettings, Octree, Point,
-    PointCloud, PointCloudSource, StreamState,
+    occluders_from_scene, pointcloud_chunks, pointcloud_cleanup_system, pointcloud_lod_system,
+    pointcloud_scene, pointcloud_scene_occluded, pointcloud_stream_system, ChunkStore,
+    ChunkStreamer, ColorMode, LodSettings, Octree, Point, PointCloud, PointCloudSource,
+    StreamState,
 };
-use tpt_nova_viz_render::{GpuRenderer, Scene, ScenePoint};
+use tpt_nova_viz_render::{GpuRenderer, Scene, ScenePoint, SceneTriangle};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
@@ -168,4 +169,61 @@ fn cached_chunks_draw_the_same_frame_as_the_scene_and_are_reused() {
         .unwrap();
     assert_eq!(again.pixels, cached.pixels);
     assert_eq!(renderer.cache_stats().chunks, stats.chunks);
+}
+
+#[test]
+fn culled_nodes_leave_the_gpu_frame_unchanged() {
+    let Ok(mut renderer) = GpuRenderer::new() else {
+        eprintln!("no GPU adapter; skipping");
+        return;
+    };
+    let mut world = cached_world();
+    let view = view_from(DVec3::new(10.0, 10.0, 60.0));
+    world.add_resource(view);
+    pointcloud_lod_system(&mut world);
+    pointcloud_stream_system(&mut world);
+
+    // A wall between the eye (z = 60) and the cloud (z = 0). Its diagonal runs through the
+    // cloud, so some nodes are not culled, which is fine: the test checks that culling never
+    // changes the image.
+    let (a, b, c, d) = (
+        DVec3::new(-500.0, -500.0, 30.0),
+        DVec3::new(500.0, -500.0, 30.0),
+        DVec3::new(500.0, 500.0, 30.0),
+        DVec3::new(-500.0, 500.0, 30.0),
+    );
+    let color = [90, 90, 90, 255];
+    let wall = vec![
+        SceneTriangle {
+            corners: [a, b, c],
+            color,
+        },
+        SceneTriangle {
+            corners: [a, c, d],
+            color,
+        },
+    ];
+    let occluders = occluders_from_scene(
+        &Scene {
+            triangles: wall.clone(),
+            ..Default::default()
+        },
+        &view,
+        64,
+    );
+
+    let full = pointcloud_scene(&world, BLACK);
+    let mut with_wall = full.clone();
+    with_wall.triangles = wall.clone();
+    let culled = pointcloud_scene_occluded(&world, BLACK, usize::MAX, &occluders);
+    assert!(
+        culled.points.len() < full.points.len(),
+        "nothing was culled"
+    );
+    let mut culled_wall = culled;
+    culled_wall.triangles = wall;
+
+    let a_img = renderer.render(&with_wall, &view, 128, 128).unwrap();
+    let b_img = renderer.render(&culled_wall, &view, 128, 128).unwrap();
+    assert_eq!(a_img.pixels, b_img.pixels, "culling changed the frame");
 }

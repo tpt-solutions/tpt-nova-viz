@@ -19,6 +19,7 @@ mod e57_reader;
 mod generator;
 mod kdtree;
 mod loader;
+mod occlusion;
 mod octree;
 mod partition;
 mod point;
@@ -36,11 +37,15 @@ pub use loader::{
     load_file, load_points, loader_for, parse_las_header, select_strategy, AsciiLoader, LasHeader,
     LasLoader, LoadStrategy, PointLoader,
 };
+pub use occlusion::{OcclusionMap, DEFAULT_GRID};
 pub use octree::{LodSelection, LodSettings, Octree, OctreeIndex, OctreeNode};
 pub use partition::{partition_file, Bucket, BucketStates, Partition, PartitionOptions};
 pub use point::{ChunkId, Point, PointCloudFormat};
 #[cfg(feature = "render")]
-pub use render_scene::{pointcloud_chunks, pointcloud_scene, pointcloud_scene_with_budget};
+pub use render_scene::{
+    occluders_from_scene, pointcloud_chunks, pointcloud_scene, pointcloud_scene_occluded,
+    pointcloud_scene_with_budget,
+};
 pub use stream::{
     pointcloud_cleanup_system, pointcloud_lod_system, pointcloud_stream_system, ChunkStreamer,
     StreamState,

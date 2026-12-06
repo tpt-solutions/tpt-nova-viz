@@ -5,11 +5,11 @@
 //! `pointcloud_stream_system` and `pointcloud_cleanup_system` first. The scene then holds the
 //! points of each cloud's selected nodes that are resident now, coloured by the cloud's
 //! [`ColorMode`](crate::ColorMode) and sized by its `point_size`.
-use crate::{map_colors, ChunkStreamer, Point, PointCloud};
+use crate::{map_colors, ChunkStreamer, OcclusionMap, Point, PointCloud};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use tpt_nova_ecs::{Entity, World};
-use tpt_nova_viz_core::DVec3;
+use tpt_nova_viz_core::{DVec3, ViewParams};
 use tpt_nova_viz_render::{ChunkKey, Scene, ScenePoint};
 
 /// Detail weights are quantised to this many steps. A node's drawn points change only when its
@@ -115,6 +115,33 @@ pub fn pointcloud_scene_with_budget(
     background: [u8; 4],
     max_points: usize,
 ) -> Scene {
+    build_scene(world, background, max_points, None)
+}
+
+/// Like [`pointcloud_scene_with_budget`], and also skips nodes hidden by `occluders`. Build the
+/// occluders from the frame's solid geometry with [`occluders_from_scene`].
+pub fn pointcloud_scene_occluded(
+    world: &World,
+    background: [u8; 4],
+    max_points: usize,
+    occluders: &OcclusionMap,
+) -> Scene {
+    build_scene(world, background, max_points, Some(occluders))
+}
+
+/// An occlusion map from the solid triangles of `scene`, as seen through `view`. Points and
+/// lines do not occlude.
+pub fn occluders_from_scene(scene: &Scene, view: &ViewParams, grid: usize) -> OcclusionMap {
+    let tris: Vec<[DVec3; 3]> = scene.triangles.iter().map(|t| t.corners).collect();
+    OcclusionMap::build(&tris, view, grid)
+}
+
+fn build_scene(
+    world: &World,
+    background: [u8; 4],
+    max_points: usize,
+    occluders: Option<&OcclusionMap>,
+) -> Scene {
     let mut scene = Scene {
         background,
         ..Default::default()
@@ -129,6 +156,11 @@ pub fn pointcloud_scene_with_budget(
             continue;
         };
         for sel in &state.selected {
+            if let Some(occ) = occluders {
+                if occ.occludes(&state.index.nodes()[sel.node].bounds) {
+                    continue;
+                }
+            }
             if let Some(points) = state.node_points(sel.node) {
                 work.push((sel.detail_weight, points, pc));
             }
@@ -290,6 +322,53 @@ mod tests {
         // Quantisation: nearby weights share a step, distant ones do not.
         assert_eq!(quantise(0.501), quantise(0.499));
         assert_ne!(quantise(0.2), quantise(0.8));
+    }
+
+    #[test]
+    fn a_wall_in_front_hides_nodes_and_a_wall_behind_hides_none() {
+        use tpt_nova_viz_render::SceneTriangle;
+        let (mut world, _) = world_with_cloud("occlusion", 1.0);
+        let view = *world.resource::<ViewParams>().expect("view");
+        pointcloud_lod_system(&mut world);
+        pointcloud_stream_system(&mut world);
+        let full = pointcloud_scene(&world, [0, 0, 0, 255]).points.len();
+        assert!(full > 0);
+
+        let wall_at = |z: f64| {
+            let (a, b, c, d) = (
+                DVec3::new(-500.0, -500.0, z),
+                DVec3::new(500.0, -500.0, z),
+                DVec3::new(500.0, 500.0, z),
+                DVec3::new(-500.0, 500.0, z),
+            );
+            let color = [0, 0, 0, 255];
+            Scene {
+                background: [0, 0, 0, 255],
+                triangles: vec![
+                    SceneTriangle {
+                        corners: [a, b, c],
+                        color,
+                    },
+                    SceneTriangle {
+                        corners: [a, c, d],
+                        color,
+                    },
+                ],
+                ..Default::default()
+            }
+        };
+        // The eye is at z = 60, the cloud at z = 0. A wall at z = 30 is between them.
+        let front = occluders_from_scene(&wall_at(30.0), &view, 64);
+        let hidden = pointcloud_scene_occluded(&world, [0, 0, 0, 255], usize::MAX, &front);
+        assert!(
+            hidden.points.len() < full,
+            "a wall in front should remove nodes: {} of {full} left",
+            hidden.points.len()
+        );
+        // A wall behind the cloud (z = -30) cannot hide anything.
+        let behind = occluders_from_scene(&wall_at(-30.0), &view, 64);
+        let kept = pointcloud_scene_occluded(&world, [0, 0, 0, 255], usize::MAX, &behind);
+        assert_eq!(kept.points.len(), full);
     }
 
     #[test]
