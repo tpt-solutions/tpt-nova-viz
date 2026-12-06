@@ -40,7 +40,7 @@ pub use octree::{LodSelection, LodSettings, Octree, OctreeIndex, OctreeNode};
 pub use partition::{partition_file, Bucket, BucketStates, Partition, PartitionOptions};
 pub use point::{ChunkId, Point, PointCloudFormat};
 #[cfg(feature = "render")]
-pub use render_scene::pointcloud_scene;
+pub use render_scene::{pointcloud_scene, pointcloud_scene_with_budget};
 pub use stream::{
     pointcloud_cleanup_system, pointcloud_lod_system, pointcloud_stream_system, ChunkStreamer,
     StreamState,

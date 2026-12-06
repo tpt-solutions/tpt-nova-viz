@@ -37,6 +37,17 @@ fn unit_hash(p: DVec3) -> f64 {
 /// Builds the scene for this frame. Returns an empty scene (with `background`) when no
 /// [`ChunkStreamer`] resource exists.
 pub fn pointcloud_scene(world: &World, background: [u8; 4]) -> Scene {
+    pointcloud_scene_with_budget(world, background, usize::MAX)
+}
+
+/// Like [`pointcloud_scene`], but draws at most `max_points` points. Nodes with the highest
+/// detail weight are filled first, so when the budget runs out the detail lost is the most
+/// faded. This bounds how much is uploaded to the GPU each frame.
+pub fn pointcloud_scene_with_budget(
+    world: &World,
+    background: [u8; 4],
+    max_points: usize,
+) -> Scene {
     let mut scene = Scene {
         background,
         ..Default::default()
@@ -44,28 +55,40 @@ pub fn pointcloud_scene(world: &World, background: [u8; 4]) -> Scene {
     let Some(streamer) = world.resource::<ChunkStreamer>() else {
         return scene;
     };
+    // Every selected, resident node with its cloud's style, highest weight first.
+    let mut work = Vec::new();
     for (&entity, state) in &streamer.clouds {
         let Some(pc) = world.get_component::<PointCloud>(entity) else {
             continue;
         };
         for sel in &state.selected {
-            let Some(points) = state.node_points(sel.node) else {
-                continue;
-            };
-            let kept: Vec<Point> = points
-                .iter()
-                .copied()
-                .filter(|p| keep(p.position, sel.detail_weight))
-                .collect();
-            let colors = map_colors(&kept, pc.color_mode, &pc.bounds);
-            scene
-                .points
-                .extend(kept.iter().zip(colors).map(|(p, c)| ScenePoint {
-                    position: p.position,
-                    color: c.to_rgba8(),
-                    size: pc.point_size,
-                }));
+            if let Some(points) = state.node_points(sel.node) {
+                work.push((sel.detail_weight, points, pc));
+            }
         }
+    }
+    work.sort_by(|a, b| b.0.total_cmp(&a.0));
+
+    let mut remaining = max_points;
+    for (weight, points, pc) in work {
+        if remaining == 0 {
+            break;
+        }
+        let kept: Vec<Point> = points
+            .iter()
+            .copied()
+            .filter(|p| keep(p.position, weight))
+            .take(remaining)
+            .collect();
+        remaining -= kept.len();
+        let colors = map_colors(&kept, pc.color_mode, &pc.bounds);
+        scene
+            .points
+            .extend(kept.iter().zip(colors).map(|(p, c)| ScenePoint {
+                position: p.position,
+                color: c.to_rgba8(),
+                size: pc.point_size,
+            }));
     }
     scene
 }
@@ -165,6 +188,19 @@ mod tests {
         assert!(pts.iter().all(|&p| !keep(p, 0.0)));
         // Nested: a point kept at a lower weight is kept at every higher weight.
         assert!(pts.iter().all(|&p| !keep(p, 0.3) || keep(p, 0.6)));
+    }
+
+    #[test]
+    fn budget_caps_the_drawn_points() {
+        let (mut world, _) = world_with_cloud("budget", 1.0);
+        pointcloud_lod_system(&mut world);
+        pointcloud_stream_system(&mut world);
+        let full = pointcloud_scene(&world, [0, 0, 0, 255]).points.len();
+        assert!(full > 50);
+        let capped = pointcloud_scene_with_budget(&world, [0, 0, 0, 255], 50);
+        assert_eq!(capped.points.len(), 50);
+        let none = pointcloud_scene_with_budget(&world, [0, 0, 0, 255], 0);
+        assert!(none.points.is_empty());
     }
 
     #[test]
