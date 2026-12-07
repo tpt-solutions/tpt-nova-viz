@@ -10,8 +10,9 @@
 //!    releasing their points from memory.
 //!
 //! A [`StreamState`] keeps only the node hierarchy in memory. Point data lives in the chunk
-//! store and is read back for resident nodes. Building the octree still needs the whole input
-//! in memory once; streaming the input itself is not done.
+//! store and is read back for resident nodes. The octree can be built from the whole input in
+//! memory (`Octree::build`), or out of core from a file (`build_octree_from_file`), which keeps
+//! memory to the chunk capacity and hands the result to [`StreamState::from_index`].
 use crate::{
     ChunkId, ChunkStore, LodSelection, LodSettings, Octree, OctreeIndex, Point, PointCloud,
 };
@@ -38,8 +39,14 @@ impl StreamState {
     /// Writes every node of `octree` to `store`, then keeps only the node hierarchy.
     pub fn new(octree: Octree, settings: LodSettings, store: ChunkStore) -> VizResult<Self> {
         let (index, points) = octree.into_parts();
-        store.write_nodes(index.nodes(), &points)?;
-        Ok(Self {
+        store.write_nodes(&index, &points)?;
+        Ok(Self::from_index(index, settings, store))
+    }
+
+    /// Keeps the node hierarchy of `index` for a store whose chunks are already written, such as
+    /// one built by [`crate::build_octree_from_file`].
+    pub fn from_index(index: OctreeIndex, settings: LodSettings, store: ChunkStore) -> Self {
+        Self {
             index,
             settings,
             selected: Vec::new(),
@@ -47,7 +54,7 @@ impl StreamState {
             cache: HashMap::new(),
             store,
             load_errors: 0,
-        })
+        }
     }
 
     /// Points drawn for a resident node, or `None` when the node is not resident.
@@ -149,8 +156,7 @@ pub fn pointcloud_stream_system(world: &mut World) {
                     *last = tick;
                 } else if budget > 0 {
                     budget -= 1;
-                    let stride = state.index.representative_stride(node);
-                    match state.store.read_strided(ChunkId(node as u64), stride) {
+                    match state.store.read(ChunkId(node as u64)) {
                         Ok(points) => {
                             // Chunks are already in hash order; see `ChunkStore::write_nodes`.
                             state.cache.insert(node, points);

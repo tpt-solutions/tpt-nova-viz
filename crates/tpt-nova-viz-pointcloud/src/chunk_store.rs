@@ -6,7 +6,7 @@
 //!
 //! File layout (little endian): magic `TPTC`, `u32` version (1), `u64` point count, then per
 //! point: three `f64` position components, `u16` intensity, `u8` classification, three `u8` RGB.
-use crate::octree::OctreeNode;
+use crate::octree::{OctreeIndex, OctreeNode};
 use crate::point::sort_by_hash;
 use crate::{ChunkId, Point};
 use std::fs;
@@ -135,12 +135,16 @@ impl ChunkStore {
         }
     }
 
-    /// Writes every node of a tree as its own chunk, keyed by the node's id.
-    /// Returns the number of chunks written.
+    /// Writes every node of an index as its own chunk, keyed by the node's id. Returns the number
+    /// of chunks written.
     ///
-    /// Each node is written sorted by position hash, so a strided read returns a prefix-friendly
-    /// subset without sorting again at load time.
-    pub fn write_nodes(&self, nodes: &[OctreeNode], points: &[Point]) -> VizResult<usize> {
+    /// A leaf's chunk holds all of its points. An internal node's chunk holds only its
+    /// `max_points_per_chunk` points with the smallest position hash, see
+    /// [`OctreeIndex::representative_len`]. Each chunk is in hash order, so a reader takes all of
+    /// it and does not sort again at load time.
+    /// Writes every node of a tree as its full point range, sorted by hash. Used for the k-d tree,
+    /// whose nodes are drawn from all of their points.
+    pub fn write_node_ranges(&self, nodes: &[OctreeNode], points: &[Point]) -> VizResult<usize> {
         let mut sorted = Vec::new();
         for node in nodes {
             sorted.clear();
@@ -149,6 +153,18 @@ impl ChunkStore {
             self.write(node.id, &sorted)?;
         }
         Ok(nodes.len())
+    }
+
+    pub fn write_nodes(&self, index: &OctreeIndex, points: &[Point]) -> VizResult<usize> {
+        let mut sorted = Vec::new();
+        for (i, node) in index.nodes().iter().enumerate() {
+            sorted.clear();
+            sorted.extend_from_slice(&points[node.range.clone()]);
+            sort_by_hash(&mut sorted);
+            sorted.truncate(index.representative_len(i));
+            self.write(node.id, &sorted)?;
+        }
+        Ok(index.nodes().len())
     }
 }
 
@@ -187,12 +203,15 @@ mod tests {
     fn octree_nodes_round_trip_through_the_store() {
         let store = ChunkStore::open(temp_dir("octree")).unwrap();
         let tree = Octree::build(sample(300), 32, 8).unwrap();
-        let written = store.write_nodes(tree.nodes(), tree.points()).unwrap();
-        assert_eq!(written, tree.nodes().len());
-        for (i, node) in tree.nodes().iter().enumerate() {
-            // Stored in hash order, so compare against the node's points sorted the same way.
+        let (index, points) = tree.clone().into_parts();
+        let written = store.write_nodes(&index, &points).unwrap();
+        assert_eq!(written, index.nodes().len());
+        for (i, node) in index.nodes().iter().enumerate() {
+            // Stored in hash order: a leaf keeps all its points, an internal node its
+            // `representative_len` points with the smallest hashes.
             let mut expected = tree.node_points(i).to_vec();
             sort_by_hash(&mut expected);
+            expected.truncate(index.representative_len(i));
             assert_eq!(store.read(node.id).unwrap(), expected);
         }
     }
@@ -201,7 +220,9 @@ mod tests {
     fn kd_nodes_round_trip_through_the_store() {
         let store = ChunkStore::open(temp_dir("kdtree")).unwrap();
         let tree = KdTree::build(sample(100), 8).unwrap();
-        store.write_nodes(tree.nodes(), tree.points()).unwrap();
+        store
+            .write_node_ranges(tree.nodes(), tree.points())
+            .unwrap();
         let root = tree.nodes()[0].id;
         assert_eq!(store.read(root).unwrap().len(), 100);
     }

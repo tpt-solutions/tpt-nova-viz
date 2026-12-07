@@ -2,9 +2,10 @@
 //! Octree chunking and screen-space-error level-of-detail selection.
 //!
 //! Points are reordered so that every node owns a contiguous range of the arena.
-//! Internal nodes render a decimated *representative* of their range; leaves render
-//! all of their points. A node is drawn once its projected size drops below the
-//! configured pixel error; otherwise its children are visited.
+//! Internal nodes render a *representative* of their range: the `max_points_per_chunk` points
+//! with the smallest position hash, which is a uniform sample of the subtree. Leaves render all
+//! of their points. A node is drawn once its projected size drops below the configured pixel
+//! error; otherwise its children are visited.
 use crate::{ChunkId, Point};
 use std::cmp::Ordering;
 use std::collections::BinaryHeap;
@@ -61,7 +62,7 @@ pub struct Octree {
     max_points_per_chunk: usize,
 }
 
-fn octant_of(p: DVec3, center: DVec3) -> usize {
+pub(crate) fn octant_of(p: DVec3, center: DVec3) -> usize {
     (p.x >= center.x) as usize
         | ((p.y >= center.y) as usize) << 1
         | ((p.z >= center.z) as usize) << 2
@@ -130,20 +131,8 @@ impl Octree {
         &self.points[self.nodes[node].range.clone()]
     }
 
-    /// The points drawn for `node`: all of them for leaves, otherwise an evenly strided
-    /// subset of at most `max_points_per_chunk` points.
-    pub fn representative(&self, node: usize) -> impl Iterator<Item = &Point> + '_ {
-        let pts = self.node_points(node);
-        let stride = pts.len().div_ceil(self.max_points_per_chunk).max(1);
-        let stride = if self.nodes[node].is_leaf() {
-            1
-        } else {
-            stride
-        };
-        pts.iter().step_by(stride)
-    }
-
-    /// Number of points [`Octree::representative`] yields for `node`.
+    /// Number of points stored for `node` and drawn for it: all of a leaf, and at most
+    /// `max_points_per_chunk` of an internal node.
     pub fn representative_len(&self, node: usize) -> usize {
         representative_len(&self.nodes[node], self.max_points_per_chunk)
     }
@@ -166,12 +155,15 @@ impl Octree {
     }
 }
 
+/// Points stored for a node. Leaves keep all of theirs. An internal node keeps the `cap` points
+/// with the smallest hash, which is enough for its parent: the parent's own smallest `cap`
+/// points are drawn from its children's smallest `cap`.
 fn representative_len(node: &OctreeNode, cap: usize) -> usize {
     let n = node.range.len();
     if node.is_leaf() {
         n
     } else {
-        n.div_ceil(n.div_ceil(cap).max(1))
+        n.min(cap)
     }
 }
 
@@ -182,6 +174,14 @@ pub struct OctreeIndex {
 }
 
 impl OctreeIndex {
+    /// Wraps a node hierarchy built elsewhere, such as by the out-of-core builder.
+    pub(crate) fn from_parts(nodes: Vec<OctreeNode>, max_points_per_chunk: usize) -> Self {
+        Self {
+            nodes,
+            max_points_per_chunk,
+        }
+    }
+
     pub fn nodes(&self) -> &[OctreeNode] {
         &self.nodes
     }
@@ -197,26 +197,6 @@ impl OctreeIndex {
     /// Number of points drawn for `node`, as [`Octree::representative_len`].
     pub fn representative_len(&self, node: usize) -> usize {
         representative_len(&self.nodes[node], self.max_points_per_chunk)
-    }
-
-    /// Reduces the full point range of `node` to the points drawn for it, using the same
-    /// stride as [`Octree::representative`].
-    pub fn representative_of(&self, node: usize, points: Vec<Point>) -> Vec<Point> {
-        points
-            .into_iter()
-            .step_by(self.representative_stride(node))
-            .collect()
-    }
-
-    /// Step between the points drawn for `node` in its stored order: 1 for a leaf, and otherwise
-    /// the number of points divided into at most `max_points_per_chunk` strides.
-    pub fn representative_stride(&self, node: usize) -> usize {
-        let n = &self.nodes[node];
-        if n.is_leaf() {
-            1
-        } else {
-            n.range.len().div_ceil(self.max_points_per_chunk).max(1)
-        }
     }
 
     pub fn select(&self, view: &ViewParams, settings: LodSettings) -> Vec<LodSelection> {

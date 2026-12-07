@@ -25,6 +25,7 @@ mod point;
 #[cfg(feature = "render")]
 mod render_scene;
 mod stream;
+mod streamed;
 
 pub use chunk_store::ChunkStore;
 pub use color::{attenuate_point_size, map_colors};
@@ -48,4 +49,5 @@ pub use stream::{
     pointcloud_cleanup_system, pointcloud_lod_system, pointcloud_stream_system, ChunkStreamer,
     StreamState,
 };
+pub use streamed::{build_octree_from_file, OctreeBuilder};
 pub use tpt_nova_viz_core::{OcclusionMap, DEFAULT_GRID};
