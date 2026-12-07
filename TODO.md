@@ -126,7 +126,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 
 ## [ ] Phase 7: Export System (`tpt-nova-viz-export`)
 - [x] `ExportJob`, `ExportFormat`, `ExportStatus`, `ExportSettings`.
-- [ ] Framebuffer/render-pass capture (`export_capture_system`). (Partial: `export_gpu_frame` renders a `Scene` on the GPU through `tpt-nova-viz-render` and writes PNG or JPEG, tested on the RTX 3050. It is a function, not an ECS system, and there is no live-window capture.)
+- [ ] Framebuffer/render-pass capture (`export_capture_system`). (Partial: `export_gpu_frame` renders a `Scene` on the GPU through `tpt-nova-viz-render` and writes PNG or JPEG, tested on the RTX 3050. `export_capture_system` (in `tpt-nova-viz-export`) is the ECS system: a `CaptureRequest` resource names the output size and path, the system renders the caller's scene and view, writes the frame, and leaves a `CaptureResult` resource with the outcome. Tested on the GPU. Limits: the caller builds the scene, so the system does not capture what a window is showing, and there is no live-window capture.)
 - [x] PNG and JPEG export (via `image`).
 - [x] High-resolution tiled capture (`ExportSettings` tile size; tile-based rendering).
 - [x] Background export that does not block the caller (`spawn_export`).

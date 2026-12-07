@@ -13,7 +13,7 @@ mod pdf;
 mod scene;
 mod video;
 
-pub use gpu_capture::export_gpu_frame;
+pub use gpu_capture::{export_capture_system, export_gpu_frame, CaptureRequest, CaptureResult};
 pub use image_export::{
     encode_jpeg, encode_png, write_image, ImageEncoder, JpegEncoder, PngEncoder,
 };

@@ -3,8 +3,49 @@
 
 use crate::write_image;
 use std::path::{Path, PathBuf};
+use tpt_nova_ecs::World;
 use tpt_nova_viz_core::{ViewParams, VizResult};
 use tpt_nova_viz_render::{GpuRenderer, Scene};
+
+/// A pending request for [`export_capture_system`] to write one frame to `path`. The system
+/// removes it when it runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CaptureRequest {
+    pub path: PathBuf,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Outcome of the latest capture: the written path, or why it failed. Stored as a world
+/// resource by [`export_capture_system`].
+#[derive(Debug)]
+pub struct CaptureResult(pub VizResult<PathBuf>);
+
+/// ECS system that writes the frame named by a [`CaptureRequest`] resource, if there is one.
+///
+/// The caller supplies the scene and view for this frame, because only the caller knows what
+/// the world should draw. The request is taken from the world before rendering, so a failed
+/// capture is not retried; its error is left in [`CaptureResult`]. Returns whether a capture ran.
+pub fn export_capture_system(
+    world: &mut World,
+    renderer: &mut GpuRenderer,
+    scene: &Scene,
+    view: &ViewParams,
+) -> bool {
+    let Some(request) = world.remove_resource::<CaptureRequest>() else {
+        return false;
+    };
+    let outcome = export_gpu_frame(
+        renderer,
+        scene,
+        view,
+        request.width,
+        request.height,
+        &request.path,
+    );
+    world.add_resource(CaptureResult(outcome));
+    true
+}
 
 /// Renders `scene` through `view` on the GPU at `width` x `height`, and writes it to `path`.
 /// The format follows the file extension, as in [`write_image`].
