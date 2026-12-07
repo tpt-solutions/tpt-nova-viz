@@ -48,7 +48,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Color mapping: uniform, by height, intensity, classification, RGB (`ColorMode`, `map_colors`).
 - [x] Point size attenuation by distance (`attenuate_point_size`).
 - [ ] Drivers: `pointcloud_loader_driver`, `pointcloud_lod_driver` (quadtree/octree/k-d tree), `pointcloud_render_driver`. (`PointCloudLodDriver` is a registered `tpt_nova_drivers::Driver` covering octree and k-d tree; quadtree is 2D-only and not relevant to 3D clouds. Loaders are the `PointLoader` trait, and the render driver does not exist.)
-- [ ] Hot-swap between streaming and bulk loader drivers by dataset size. (`select_strategy` chooses by size; it is not a registered, swappable driver.)
+- [ ] Hot-swap between streaming and bulk loader drivers by dataset size. (`select_strategy` chooses by size, but the choice does not change memory use yet. `load_points` collects every batch into one `Vec`, and `Octree::build` and `KdTree::build` take that whole `Vec`. Nothing in the app calls the loaders except `load_file`, which always uses `Bulk`. Making streaming real needs an incremental octree builder that consumes batches, and only then is a registered, swappable loader driver worth adding. The driver is not written yet.)
 
 ## [ ] Phase 2: CAD Visualization (`tpt-nova-viz-cad`)
 - [x] `CadModel`, `CadSource`, `CadMesh`, `CadMaterial`, `CadMetadata`, `CadUnits`.
