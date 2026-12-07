@@ -15,6 +15,7 @@ mod nrrd;
 mod render;
 mod rle;
 mod transfer;
+mod upload_system;
 mod volume;
 
 pub use components::{
@@ -32,4 +33,5 @@ pub use render::{
     render_dvr, render_dvr_region, render_slice, Axis, ClipPlane, RayCamera, RenderOptions,
 };
 pub use transfer::{window_level, Curve};
+pub use upload_system::{volume_upload_system, GpuVolumes, VolumeUploadReport};
 pub use volume::{Volume, VolumeGenerator};
