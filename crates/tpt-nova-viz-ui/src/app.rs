@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The window and frame loop: winit events, the wgpu surface, and one egui frame per redraw.
-use crate::export::start_export;
+use crate::export::{start_export, ExportContent};
 use crate::load::PendingLoad;
 use crate::scene::{
     camera, demo_scene, phantom, volume_camera, volume_options, ViewMode, ViewerState,
@@ -10,7 +10,7 @@ use std::error::Error;
 use std::sync::Arc;
 use tpt_nova_viz_export::ExportHandle;
 use tpt_nova_viz_render::{GpuRenderer, RenderTarget};
-use tpt_nova_viz_volume::GpuVolume;
+use tpt_nova_viz_volume::{GpuVolume, Volume};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::WindowEvent;
@@ -70,6 +70,9 @@ struct Gfx {
     target: RenderTarget,
     /// The volume on the GPU: the phantom at start, or the last loaded series.
     volume: GpuVolume,
+    /// The same volume on the CPU, normalised. An export uploads it again on its own device,
+    /// so it stays in memory for as long as the volume is shown.
+    volume_cpu: Arc<Volume>,
     egui_ctx: egui::Context,
     egui_state: egui_winit::State,
     egui_renderer: egui_wgpu::Renderer,
@@ -159,6 +162,7 @@ impl Gfx {
             renderer,
             target,
             volume,
+            volume_cpu: Arc::new(phantom_volume),
             egui_ctx,
             egui_state,
             egui_renderer,
@@ -168,19 +172,25 @@ impl Gfx {
         })
     }
 
-    /// Saves the viewport when the Export button was pressed, and reports a finished export. The
-    /// viewport is read back here, which waits for this frame's draw; the encode and write run
-    /// on a worker thread.
+    /// Starts an export when the Export button was pressed, and reports a finished one. The
+    /// export renders on its own worker thread and GPU device, so the frame is not held up.
     fn update_export(&mut self, state: &mut ViewerState) {
         if state.export_requested {
             state.export_requested = false;
             if self.export.is_some() {
                 state.status = "An export is already running".into();
             } else {
-                match start_export(&self.renderer, &self.target, &state.export_path) {
+                let content = ExportContent::for_view(state, &self.volume_cpu);
+                let scale = state.export_scale.max(1);
+                let width = self.target.width() * scale;
+                let height = self.target.height() * scale;
+                match start_export(content, width, height, &state.export_path) {
                     Ok(handle) => {
                         self.export = Some(handle);
-                        state.status = format!("Exporting to {} ...", state.export_path.trim());
+                        state.status = format!(
+                            "Exporting {width} x {height} to {} ...",
+                            state.export_path.trim()
+                        );
                     }
                     Err(err) => state.status = format!("Export failed: {err}"),
                 }
@@ -219,6 +229,7 @@ impl Gfx {
                 Ok(uploaded) => {
                     self.volume = uploaded;
                     let [nx, ny, nz] = volume.dims;
+                    self.volume_cpu = Arc::new(volume);
                     format!("Loaded {nx} x {ny} x {nz} voxels")
                 }
                 Err(err) => format!("Load failed: {err}"),

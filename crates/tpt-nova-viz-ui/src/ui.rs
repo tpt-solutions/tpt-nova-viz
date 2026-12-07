@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The egui layout: a controls panel on the left and the viewport filling the rest.
-use crate::scene::{ViewMode, ViewerState, LEVEL_RANGE, POINT_SIZE_RANGE, WINDOW_RANGE};
+use crate::scene::{
+    ViewMode, ViewerState, EXPORT_SCALE_MAX, LEVEL_RANGE, POINT_SIZE_RANGE, WINDOW_RANGE,
+};
 use egui::{CentralPanel, Image, Panel, ScrollArea, Slider, TextureId, Ui, Vec2};
 use tpt_nova_viz_core::Color;
 use tpt_nova_viz_volume::{Curve, TransferFunction};
@@ -50,8 +52,10 @@ pub fn viewer_ui(ui: &mut Ui, state: &mut ViewerState, texture: Option<TextureId
                         }
                     }
                     ui.separator();
-                    ui.label("Save viewport as");
+                    ui.label("Save image as");
                     ui.text_edit_singleline(&mut state.export_path);
+                    ui.label("Size (x viewport)");
+                    ui.add(Slider::new(&mut state.export_scale, 1..=EXPORT_SCALE_MAX).suffix("x"));
                     if ui.button("Export image").clicked() {
                         state.export_requested = true;
                     }

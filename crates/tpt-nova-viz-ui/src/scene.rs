@@ -15,6 +15,9 @@ pub const WINDOW_RANGE: RangeInclusive<f32> = 0.05..=2.0;
 /// Window centre the slider allows, in window-normalised units.
 pub const LEVEL_RANGE: RangeInclusive<f32> = 0.0..=1.0;
 
+/// Largest export size, as a multiple of the viewport size.
+pub const EXPORT_SCALE_MAX: u32 = 4;
+
 /// Points along each side of the demo grid.
 pub const GRID_SIDE: usize = 24;
 
@@ -52,6 +55,8 @@ pub struct ViewerState {
     pub status: String,
     /// File the viewport is saved to. The extension picks PNG or JPEG.
     pub export_path: String,
+    /// Export size as a multiple of the viewport size, `1..=EXPORT_SCALE_MAX`.
+    pub export_scale: u32,
     /// Set by the Export button; the frame loop does the export and clears it.
     pub export_requested: bool,
     /// Colour and opacity of the volume, over normalised values `0..=1`.
@@ -69,6 +74,7 @@ impl Default for ViewerState {
             load_requested: false,
             status: String::new(),
             export_path: "tpt-nova-viz.png".to_owned(),
+            export_scale: 2,
             export_requested: false,
             transfer: TransferFunction::default(),
         }
