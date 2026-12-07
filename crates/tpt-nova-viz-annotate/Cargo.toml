@@ -10,9 +10,14 @@ readme = "README.md"
 keywords = ["annotation", "markup", "callout", "layers", "json"]
 categories = ["graphics", "gui"]
 
+[features]
+# Enables `annotation_scene_lines`, which turns annotations into GPU scene lines.
+render = ["dep:tpt-nova-viz-render"]
+
 [dependencies]
 tpt-nova-viz-core.workspace = true
 tpt-nova-ecs.workspace = true
+tpt-nova-viz-render = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 skrifa = "0.50.0"

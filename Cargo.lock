@@ -2617,6 +2617,7 @@ dependencies = [
  "skrifa 0.50.0",
  "tpt-nova-ecs",
  "tpt-nova-viz-core",
+ "tpt-nova-viz-render",
  "zeno",
 ]
 

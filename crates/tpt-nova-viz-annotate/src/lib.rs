@@ -14,6 +14,8 @@ mod label;
 mod layout;
 mod ops;
 mod render;
+#[cfg(feature = "render")]
+mod scene;
 
 pub use components::{
     Annotation, AnnotationId, AnnotationKind, AnnotationLayer, AnnotationStyle, LineStyle,
@@ -32,3 +34,5 @@ pub use ops::{
     AnnotationIds, AnnotationState,
 };
 pub use render::{annotation_segments, render_annotation, render_annotation_occluded};
+#[cfg(feature = "render")]
+pub use scene::annotation_scene_lines;
