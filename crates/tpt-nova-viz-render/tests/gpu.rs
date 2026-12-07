@@ -452,3 +452,117 @@ fn zero_sized_render_target_is_rejected() {
     let Some(r) = renderer() else { return };
     assert!(r.create_render_target(0, 8).is_err());
 }
+
+/// A 4 by 4 atlas whose top-left 2 by 2 texels are fully covered.
+fn solid_atlas() -> tpt_nova_viz_render::GlyphAtlas {
+    let mut coverage = vec![0u8; 16];
+    for y in 0..2 {
+        for x in 0..2 {
+            coverage[y * 4 + x] = 255;
+        }
+    }
+    tpt_nova_viz_render::GlyphAtlas {
+        width: 4,
+        height: 4,
+        coverage,
+    }
+}
+
+fn glyph_at(anchor: DVec3, color: [u8; 4]) -> tpt_nova_viz_render::ScreenGlyph {
+    tpt_nova_viz_render::ScreenGlyph {
+        anchor,
+        offset: [0.0, 0.0],
+        size: [2.0, 2.0],
+        atlas_origin: [0.0, 0.0],
+        color,
+    }
+}
+
+#[test]
+fn glyph_is_drawn_from_the_atlas_at_its_anchor() {
+    let Some(mut r) = renderer() else { return };
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let red = [255, 0, 0, 255];
+    let mut s = scene(BG);
+    s.glyphs.push(glyph_at(DVec3::ZERO, red));
+    s.glyph_atlas = Some(solid_atlas());
+    let img = r.render(&s, &cam, 32, 32).unwrap();
+    // The anchor projects to the centre, so the 2 by 2 glyph covers pixels 16..18 square.
+    let red_pixels = img
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| **p == red)
+        .count();
+    assert_eq!(red_pixels, 4);
+}
+
+#[test]
+fn glyph_is_hidden_by_a_wall_in_front_of_its_anchor() {
+    let Some(mut r) = renderer() else { return };
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let red = [255, 0, 0, 255];
+    let grey = [90, 90, 90, 255];
+    let mut s = scene(BG);
+    let corner = |x: f64, y: f64| DVec3::new(x, y, 1.0);
+    for corners in [
+        [
+            corner(-10.0, -10.0),
+            corner(10.0, -10.0),
+            corner(10.0, 10.0),
+        ],
+        [
+            corner(-10.0, -10.0),
+            corner(10.0, 10.0),
+            corner(-10.0, 10.0),
+        ],
+    ] {
+        s.triangles.push(SceneTriangle {
+            corners,
+            color: grey,
+            metallic: 0.0,
+            roughness: 1.0,
+        });
+    }
+    s.glyphs.push(glyph_at(DVec3::ZERO, red));
+    s.glyph_atlas = Some(solid_atlas());
+    let img = r.render(&s, &cam, 32, 32).unwrap();
+    assert_eq!(
+        img.pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| **p == red)
+            .count(),
+        0
+    );
+}
+
+#[test]
+fn glyph_behind_the_eye_and_glyph_without_an_atlas_are_not_drawn() {
+    let Some(mut r) = renderer() else { return };
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let red = [255, 0, 0, 255];
+    let count = |img: &tpt_nova_viz_core::RgbaImage| {
+        img.pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .filter(|p| **p == red)
+            .count()
+    };
+
+    // Anchor behind the eye: skipped on the CPU.
+    let mut behind = scene(BG);
+    behind
+        .glyphs
+        .push(glyph_at(DVec3::new(0.0, 0.0, 10.0), red));
+    behind.glyph_atlas = Some(solid_atlas());
+    assert_eq!(count(&r.render(&behind, &cam, 32, 32).unwrap()), 0);
+
+    // No atlas: nothing to read, so nothing is drawn.
+    let mut bare = scene(BG);
+    bare.glyphs.push(glyph_at(DVec3::ZERO, red));
+    assert_eq!(count(&r.render(&bare, &cam, 32, 32).unwrap()), 0);
+}

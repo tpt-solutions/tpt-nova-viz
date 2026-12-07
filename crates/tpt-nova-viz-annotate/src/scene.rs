@@ -2,10 +2,12 @@
 //! GPU overlay for annotations. The segments become scene lines, drawn in the same pass as the
 //! scene's triangles, so the renderer's depth buffer hides any part that is behind solid
 //! geometry. This replaces the conservative CPU occlusion map for the line overlay.
-use crate::components::Annotation;
+use crate::atlas::TextAtlas;
+use crate::components::{Annotation, AnnotationKind};
+use crate::label::{advance_px, line_height_px, LabelFont, ANCHOR_GAP_PX};
 use crate::render::annotation_segments;
-use tpt_nova_viz_core::{Color, DVec3};
-use tpt_nova_viz_render::SceneLine;
+use tpt_nova_viz_core::{Color, DVec3, VizResult};
+use tpt_nova_viz_render::{GlyphAtlas, SceneLine, ScreenGlyph};
 
 /// Scene lines for the visible annotations, in each one's style colour (with its opacity). `up`
 /// orients arrow heads. Lines are one pixel wide on the GPU, so the style's `line_width` is not
@@ -24,6 +26,80 @@ pub fn annotation_scene_lines<'a>(
     lines
 }
 
+/// Screen glyphs that draw `text` at `px` pixels per em, centred above `anchor` in `color`. The
+/// placement matches `draw_label_at`, so GPU and CPU text sit in the same place. Glyphs are
+/// appended to `out`, and text with no ink adds nothing. Glyphs are placed in `atlas` as needed.
+pub fn text_glyphs(
+    atlas: &mut TextAtlas,
+    font: &LabelFont,
+    text: &str,
+    px: f32,
+    anchor: DVec3,
+    color: [u8; 4],
+    out: &mut Vec<ScreenGlyph>,
+) -> VizResult<()> {
+    let height = line_height_px(font, px)? as f32;
+    let mut placed = Vec::new();
+    let mut cursor = 0.0f32;
+    for ch in text.chars() {
+        placed.push((cursor, atlas.glyph(font, ch, px)?));
+        cursor += advance_px(font, ch, px);
+    }
+    // The CPU label is as wide as its advances rounded up, and centred on that width.
+    let half = cursor.ceil() / 2.0;
+    let top = -(ANCHOR_GAP_PX as f32 + height);
+    for (x, g) in placed {
+        if g.width == 0 {
+            continue;
+        }
+        out.push(ScreenGlyph {
+            anchor,
+            offset: [x - half, top],
+            size: [g.width as f32, g.height as f32],
+            atlas_origin: [g.x as f32, g.y as f32],
+            color,
+        });
+    }
+    Ok(())
+}
+
+/// Screen glyphs for the visible text annotations: each one's text, drawn at its position in its
+/// style colour (with its opacity) and `font_size` pixels per em. Text is drawn screen-aligned,
+/// whatever its `billboard` flag.
+pub fn annotation_text_glyphs<'a>(
+    annotations: impl IntoIterator<Item = &'a Annotation>,
+    atlas: &mut TextAtlas,
+    font: &LabelFont,
+) -> VizResult<Vec<ScreenGlyph>> {
+    let mut out = Vec::new();
+    for a in annotations.into_iter().filter(|a| a.visible) {
+        if !matches!(a.kind, AnnotationKind::Text { .. }) || a.text.is_empty() {
+            continue;
+        }
+        let color = rgba8(a.style.color, a.style.opacity);
+        text_glyphs(
+            atlas,
+            font,
+            &a.text,
+            a.style.font_size,
+            a.position,
+            color,
+            &mut out,
+        )?;
+    }
+    Ok(out)
+}
+
+/// The atlas as the render crate's coverage image. Set it as `Scene::glyph_atlas` along with the
+/// glyphs that read it.
+pub fn render_glyph_atlas(atlas: &TextAtlas) -> GlyphAtlas {
+    GlyphAtlas {
+        width: atlas.width(),
+        height: atlas.height(),
+        coverage: atlas.coverage().to_vec(),
+    }
+}
+
 fn rgba8(c: Color, opacity: f32) -> [u8; 4] {
     let to_byte = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
     [
@@ -37,7 +113,9 @@ fn rgba8(c: Color, opacity: f32) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::atlas::TextAtlas;
     use crate::components::{AnnotationId, AnnotationKind, AnnotationStyle};
+    use crate::label::LabelFont;
     use tpt_nova_viz_core::{DMat4, ViewParams};
     use tpt_nova_viz_render::{gpu_for_test, Scene, ScenePoint, SceneTriangle};
 
@@ -150,6 +228,66 @@ mod tests {
         assert_eq!(line_pixels(&walled_img, 40, 88), 0);
         assert!(line_pixels(&walled_img, 0, 30) > 0);
         assert!(line_pixels(&walled_img, 98, 128) > 0);
+    }
+
+    #[test]
+    fn text_is_drawn_on_the_gpu_and_hidden_by_a_wall() {
+        let Some(mut renderer) = gpu_for_test("annotation text") else {
+            return;
+        };
+        let view = perspective_view();
+        let font = LabelFont::bundled().unwrap();
+        let mut atlas = TextAtlas::new(256, 256);
+        let red = [255, 0, 0, 255];
+        let mut glyphs = Vec::new();
+        text_glyphs(&mut atlas, &font, "Hi", 24.0, DVec3::ZERO, red, &mut glyphs).unwrap();
+        assert!(!glyphs.is_empty());
+        let mut scene = Scene {
+            background: [0, 0, 0, 255],
+            glyphs,
+            glyph_atlas: Some(render_glyph_atlas(&atlas)),
+            ..Default::default()
+        };
+        let target = renderer.create_render_target(128, 128).unwrap();
+        // Red text blends over black, so its pixels have red and no green. The grey wall has
+        // equal channels, so it does not count.
+        let red_text = |img: &tpt_nova_viz_core::RgbaImage| {
+            img.pixels
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .filter(|p| p[0] > 0 && p[1] == 0 && p[2] == 0)
+                .count()
+        };
+
+        renderer.render_into(&target, &scene, &[], &view);
+        let shown = red_text(&renderer.read_target(&target).unwrap());
+        assert!(shown > 0, "the text was not drawn");
+
+        // A wall at z = 5 lies between the eye (z = 10) and the anchor at the origin.
+        let grey = [90, 90, 90, 255];
+        for corners in [
+            [
+                DVec3::new(-50.0, -50.0, 5.0),
+                DVec3::new(50.0, -50.0, 5.0),
+                DVec3::new(50.0, 50.0, 5.0),
+            ],
+            [
+                DVec3::new(-50.0, -50.0, 5.0),
+                DVec3::new(50.0, 50.0, 5.0),
+                DVec3::new(-50.0, 50.0, 5.0),
+            ],
+        ] {
+            scene.triangles.push(SceneTriangle {
+                corners,
+                color: grey,
+                metallic: 0.0,
+                roughness: 1.0,
+            });
+        }
+        renderer.render_into(&target, &scene, &[], &view);
+        let hidden = red_text(&renderer.read_target(&target).unwrap());
+        assert_eq!(hidden, 0, "the wall did not hide the text");
     }
 
     #[test]

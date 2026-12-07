@@ -18,7 +18,7 @@ use zeno::{Command, Mask, Point as ZPoint};
 static BUNDLED: &[u8] = include_bytes!("../assets/Roboto-Variable.ttf");
 
 /// Gap in pixels between a label's bottom edge and its anchor.
-const ANCHOR_GAP_PX: f64 = 4.0;
+pub(crate) const ANCHOR_GAP_PX: f64 = 4.0;
 
 /// A font for labels. Outlines come from `skrifa`, which is maintained; coverage is rasterised
 /// with `zeno`.
@@ -152,6 +152,28 @@ pub fn rasterize(font: &LabelFont, text: &str, px: f32) -> VizResult<Label> {
         height,
         coverage,
     })
+}
+
+/// Height in pixels of a label line at `px`, as [`rasterize`] computes it.
+#[cfg(feature = "render")]
+pub(crate) fn line_height_px(font: &LabelFont, px: f32) -> VizResult<u32> {
+    if !(px.is_finite() && px > 0.0) {
+        return Err(VizError::InvalidArgument(
+            "label size must be positive".into(),
+        ));
+    }
+    let metrics = font.font().metrics(Size::new(px), LocationRef::default());
+    Ok((metrics.ascent - metrics.descent).ceil().max(0.0) as u32)
+}
+
+/// Advance of `ch` in pixels at `px`, as [`rasterize`] lays it out.
+#[cfg(feature = "render")]
+pub(crate) fn advance_px(font: &LabelFont, ch: char, px: f32) -> f32 {
+    let f = font.font();
+    let gid = f.charmap().map(ch).unwrap_or(GlyphId::NOTDEF);
+    f.glyph_metrics(Size::new(px), LocationRef::default())
+        .advance_width(gid)
+        .unwrap_or(0.0)
 }
 
 /// Remembers rasterised labels by text and size, so text that repeats between frames, such as a

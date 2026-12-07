@@ -53,6 +53,34 @@ pub struct Scene {
     pub triangles: Vec<SceneTriangle>,
     /// How triangles are shaded. Points and lines are never lit.
     pub shading: Shading,
+    /// Text glyphs, drawn after the geometry. Not drawn unless `glyph_atlas` is set.
+    pub glyphs: Vec<ScreenGlyph>,
+    /// The atlas the glyphs read. It is uploaded each frame it is used.
+    pub glyph_atlas: Option<GlyphAtlas>,
+}
+
+/// Coverage for text glyphs: one byte per texel, row by row. A glyph reads the texels of its
+/// bitmap, so it is drawn at one texel per pixel.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct GlyphAtlas {
+    pub width: u32,
+    pub height: u32,
+    pub coverage: Vec<u8>,
+}
+
+/// One glyph, drawn screen-aligned over a world point. It is depth-tested like the scene's
+/// geometry, so it is hidden by solid triangles in front of its anchor, and it does not write
+/// depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenGlyph {
+    pub anchor: DVec3,
+    /// Offset from the projected anchor in pixels, with y down.
+    pub offset: [f32; 2],
+    /// Size in pixels. The glyph's bitmap in the atlas has the same size.
+    pub size: [f32; 2],
+    /// Top-left texel of the glyph's bitmap in the atlas.
+    pub atlas_origin: [f32; 2],
+    pub color: [u8; 4],
 }
 
 /// Triangle shading.
@@ -94,6 +122,30 @@ impl SpriteInstance {
         wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<SpriteInstance>() as u64,
             step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &Self::ATTRIBUTES,
+        }
+    }
+}
+
+/// One vertex of a text glyph: the anchor relative to the eye, a pixel offset from the projected
+/// anchor (y down), the glyph's texel in the atlas, and the colour.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, Pod, Zeroable)]
+struct GlyphVertex {
+    position: [f32; 3],
+    offset: [f32; 2],
+    texel: [f32; 2],
+    color: [f32; 4],
+}
+
+impl GlyphVertex {
+    const ATTRIBUTES: [wgpu::VertexAttribute; 4] =
+        wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x2, 2 => Float32x2, 3 => Float32x4];
+
+    fn layout() -> wgpu::VertexBufferLayout<'static> {
+        wgpu::VertexBufferLayout {
+            array_stride: std::mem::size_of::<GlyphVertex>() as u64,
+            step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &Self::ATTRIBUTES,
         }
     }
@@ -178,6 +230,16 @@ const VERTEX_GRANULE: usize = 6;
 /// Vertices per sprite: two triangles forming its square, generated in the shader.
 const SPRITE_VERTICES: u32 = 6;
 
+/// Corners of a glyph's two triangles, in units of its width and height (y down).
+const GLYPH_CORNERS: [[f32; 2]; 6] = [
+    [0.0, 0.0],
+    [1.0, 0.0],
+    [1.0, 1.0],
+    [0.0, 0.0],
+    [1.0, 1.0],
+    [0.0, 1.0],
+];
+
 /// Colour and depth targets for one frame size.
 struct Target {
     width: u32,
@@ -236,6 +298,8 @@ pub struct GpuRenderer {
     lines: wgpu::RenderPipeline,
     triangles: wgpu::RenderPipeline,
     sprites: wgpu::RenderPipeline,
+    glyph_layout: wgpu::BindGroupLayout,
+    glyph_pipeline: wgpu::RenderPipeline,
     pub(crate) volume: crate::raycast::VolumePipeline,
     target: Option<Target>,
     cache: PointCache,
@@ -336,6 +400,62 @@ impl GpuRenderer {
             None,
         );
 
+        // Glyphs read coverage from the atlas, bound at group 1, and blend over what is drawn.
+        // They are depth-tested but do not write depth, so a glyph never hides a later glyph.
+        let glyph_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("render-glyph-bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+                count: None,
+            }],
+        });
+        let glyph_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("render-glyph-layout"),
+                bind_group_layouts: &[Some(&uniform_layout), Some(&glyph_layout)],
+                immediate_size: 0,
+            });
+        let glyph_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("render-glyphs"),
+            layout: Some(&glyph_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_glyph"),
+                buffers: &[Some(GlyphVertex::layout())],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_glyph"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: TARGET_FORMAT,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: wgpu::PipelineCompilationOptions::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: DEPTH_FORMAT,
+                depth_write_enabled: Some(false),
+                depth_compare: Some(wgpu::CompareFunction::Less),
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+
         let volume = crate::raycast::VolumePipeline::new(&device);
         GpuRenderer {
             device,
@@ -346,6 +466,8 @@ impl GpuRenderer {
             lines,
             triangles,
             sprites,
+            glyph_layout,
+            glyph_pipeline,
             volume,
             target: None,
             cache: PointCache::new(DEFAULT_POINT_BUDGET_BYTES),
@@ -538,6 +660,88 @@ impl GpuRenderer {
 
     /// Records the upload of new chunks and the scene pass into `encoder`, drawing into
     /// `target`. Chunks not drawn this frame are evicted from the cache afterwards.
+    /// Uploads the scene's atlas and glyph vertices for this frame. Returns `None` when there is
+    /// nothing to draw. Glyphs whose anchor is at or behind the eye are left out.
+    fn upload_glyphs(
+        &self,
+        scene: &Scene,
+        view: &ViewParams,
+    ) -> Option<(Vec<(wgpu::Buffer, u32)>, wgpu::BindGroup)> {
+        let atlas = scene.glyph_atlas.as_ref()?;
+        if scene.glyphs.is_empty() || atlas.width == 0 || atlas.height == 0 {
+            return None;
+        }
+        let mut verts = Vec::with_capacity(scene.glyphs.len() * GLYPH_CORNERS.len());
+        for g in &scene.glyphs {
+            if (view.view_proj * g.anchor.extend(1.0)).w <= 1e-12 {
+                continue;
+            }
+            let position = (g.anchor - view.eye).as_vec3().to_array();
+            let color = unit_color(g.color);
+            let [w, h] = g.size;
+            let [x0, y0] = g.atlas_origin;
+            for c in GLYPH_CORNERS {
+                verts.push(GlyphVertex {
+                    position,
+                    offset: [g.offset[0] + c[0] * w, g.offset[1] + c[1] * h],
+                    texel: [x0 + c[0] * w, y0 + c[1] * h],
+                    color,
+                });
+            }
+        }
+        if verts.is_empty() {
+            return None;
+        }
+
+        let extent = wgpu::Extent3d {
+            width: atlas.width,
+            height: atlas.height,
+            depth_or_array_layers: 1,
+        };
+        let texture = self.device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("render-glyph-atlas"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        self.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            &atlas.coverage,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(atlas.width),
+                rows_per_image: Some(atlas.height),
+            },
+            extent,
+        );
+        let texture_view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let bind = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("render-glyph-bg"),
+            layout: &self.glyph_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(&texture_view),
+            }],
+        });
+        let bufs = upload_pieces(
+            &self.device,
+            "render-glyph-verts",
+            &verts,
+            self.device.limits().max_buffer_size,
+            VERTEX_GRANULE,
+        );
+        Some((bufs, bind))
+    }
+
     fn record_frame(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -679,6 +883,7 @@ impl GpuRenderer {
             }
         }
 
+        let glyph_draw = self.upload_glyphs(scene, view);
         {
             let bg = scene.background.map(|v| f64::from(v) / 255.0);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -739,6 +944,15 @@ impl GpuRenderer {
                 for (buf, count) in &chunk.sprites {
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..SPRITE_VERTICES, 0..*count);
+                }
+            }
+            if let Some((bufs, bind)) = &glyph_draw {
+                pass.set_pipeline(&self.glyph_pipeline);
+                pass.set_bind_group(0, &scene_bind, &[]);
+                pass.set_bind_group(1, bind, &[]);
+                for (buf, count) in bufs {
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..*count, 0..1);
                 }
             }
         }

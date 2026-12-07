@@ -133,3 +133,37 @@ fn pbr(base: vec3<f32>, n: vec3<f32>, v: vec3<f32>, metallic: f32, roughness: f3
     // Scaled by PI so a white Lambert surface at normal incidence reaches 1.0.
     return (diffuse + specular) * ndl * PI;
 }
+
+// Text glyphs: the anchor is projected, then the glyph's pixel offset (y down) is added. The
+// texel is read from the atlas, and its red channel is the glyph's coverage.
+struct GlyphIn {
+    @location(0) position: vec3<f32>,
+    @location(1) offset: vec2<f32>,
+    @location(2) texel: vec2<f32>,
+    @location(3) color: vec4<f32>,
+};
+
+struct GlyphOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) texel: vec2<f32>,
+    @location(1) color: vec4<f32>,
+};
+
+@group(1) @binding(0) var glyph_atlas: texture_2d<f32>;
+
+@vertex
+fn vs_glyph(v: GlyphIn) -> GlyphOut {
+    var o: GlyphOut;
+    let clip = u.view_proj * vec4<f32>(v.position, 1.0);
+    let offset = vec2<f32>(v.offset.x, -v.offset.y) * 2.0 / u.viewport.xy;
+    o.clip = vec4<f32>(clip.xy + offset * clip.w, clip.z, clip.w);
+    o.texel = v.texel;
+    o.color = v.color;
+    return o;
+}
+
+@fragment
+fn fs_glyph(i: GlyphOut) -> @location(0) vec4<f32> {
+    let coverage = textureLoad(glyph_atlas, vec2<i32>(floor(i.texel)), 0).r;
+    return vec4<f32>(i.color.rgb, i.color.a * coverage);
+}

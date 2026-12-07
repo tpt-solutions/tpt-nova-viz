@@ -4,9 +4,11 @@
 //! Implemented: the components, create/edit/delete with lock enforcement, layer
 //! visibility and locking, billboard orientation, markup geometry (arrows, callouts,
 //! polylines, cloud outlines), text wrapping (`annotation_layout_driver`), and JSON/XML
-//! export, and a CPU line overlay (`render_annotation`). Text drawing (glyph atlas, depth
-//! test) is not implemented.
+//! export, a CPU line overlay (`render_annotation`), and a glyph atlas (`TextAtlas`) whose
+//! glyphs the renderer draws depth-tested (`text_glyphs`, feature `render`). Text on the CPU
+//! path (`draw_label_at`) still ignores depth.
 
+mod atlas;
 mod components;
 mod export;
 mod geometry;
@@ -17,6 +19,7 @@ mod render;
 #[cfg(feature = "render")]
 mod scene;
 
+pub use atlas::{AtlasGlyph, TextAtlas};
 pub use components::{
     Annotation, AnnotationId, AnnotationKind, AnnotationLayer, AnnotationStyle, LineStyle,
 };
@@ -35,4 +38,4 @@ pub use ops::{
 };
 pub use render::{annotation_segments, render_annotation, render_annotation_occluded};
 #[cfg(feature = "render")]
-pub use scene::annotation_scene_lines;
+pub use scene::{annotation_scene_lines, annotation_text_glyphs, render_glyph_atlas, text_glyphs};
