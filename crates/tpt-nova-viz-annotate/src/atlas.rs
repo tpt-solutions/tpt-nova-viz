@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! A packed atlas of glyph coverage, for drawing text on the GPU.
+//! A packed atlas of glyph coverage, or of distance fields, for drawing text on the GPU.
 //!
 //! Each glyph is rasterised once at a pixel size and copied into a shelf of the atlas. Glyphs
 //! are never moved or evicted, so a glyph placed for one frame stays valid for the next. When
 //! the atlas has no room left, new glyphs fail rather than replacing existing ones.
 use crate::label::{rasterize, LabelFont};
+use crate::sdf::{distance_field, SPREAD};
 use std::collections::HashMap;
 use tpt_nova_viz_core::{VizError, VizResult};
 
@@ -22,11 +23,20 @@ pub struct AtlasGlyph {
     pub height: u32,
 }
 
-/// A shelf-packed atlas of glyph coverage at pixel sizes.
+/// What a glyph's texels hold: its coverage, or a signed distance field for smooth scaling.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum GlyphMode {
+    #[default]
+    Coverage,
+    DistanceField,
+}
+
+/// A shelf-packed atlas of glyph coverage (or distance fields) at pixel sizes.
 #[derive(Debug, Clone)]
 pub struct TextAtlas {
     width: u32,
     height: u32,
+    mode: GlyphMode,
     coverage: Vec<u8>,
     glyphs: HashMap<(char, u32), AtlasGlyph>,
     /// Where the next glyph on the current shelf starts.
@@ -36,11 +46,17 @@ pub struct TextAtlas {
 }
 
 impl TextAtlas {
-    /// An empty atlas of `width` by `height` texels.
+    /// An empty coverage atlas of `width` by `height` texels.
     pub fn new(width: u32, height: u32) -> Self {
+        Self::with_mode(width, height, GlyphMode::Coverage)
+    }
+
+    /// An empty atlas of `width` by `height` texels that stores glyphs in `mode`.
+    pub fn with_mode(width: u32, height: u32, mode: GlyphMode) -> Self {
         Self {
             width,
             height,
+            mode,
             coverage: vec![0; width as usize * height as usize],
             glyphs: HashMap::new(),
             cursor: (0, 0),
@@ -58,7 +74,12 @@ impl TextAtlas {
         self.height
     }
 
-    /// Coverage, one byte per texel, row by row.
+    /// What the glyphs hold.
+    pub fn mode(&self) -> GlyphMode {
+        self.mode
+    }
+
+    /// Coverage, or distance field, one byte per texel, row by row.
     pub fn coverage(&self) -> &[u8] {
         &self.coverage
     }
@@ -110,11 +131,16 @@ impl TextAtlas {
         if y + h > self.height {
             return Err(VizError::Format("glyph atlas is full".into()));
         }
+        let texels = match self.mode {
+            GlyphMode::Coverage => label.coverage,
+            GlyphMode::DistanceField => {
+                distance_field(&label.coverage, w as usize, h as usize, SPREAD)
+            }
+        };
         for row in 0..h {
             let src = (row * w) as usize;
             let dst = ((y + row) * self.width + x) as usize;
-            self.coverage[dst..dst + w as usize]
-                .copy_from_slice(&label.coverage[src..src + w as usize]);
+            self.coverage[dst..dst + w as usize].copy_from_slice(&texels[src..src + w as usize]);
         }
         self.cursor = (x + w + PAD, y);
         self.shelf_height = self.shelf_height.max(h);

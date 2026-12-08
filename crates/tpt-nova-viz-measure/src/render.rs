@@ -5,6 +5,7 @@
 //! draws the points as an open polyline; radius and diameter draw the circle through their three
 //! points. [`render_measurement_label`] draws the value as text.
 use crate::components::{format_value, Measurement, MeasurementKind};
+use tpt_nova_ecs::World;
 use tpt_nova_viz_annotate::{draw_label_at, draw_label_at_depth, LabelCache, LabelFont};
 use tpt_nova_viz_core::{
     draw_world_polyline, DMat4, DVec3, Dash, OcclusionMap, RgbaImage, VizResult,
@@ -93,6 +94,33 @@ pub fn render_measurement(
             }
         }
     }
+}
+
+/// ECS system that draws every visible [`Measurement`] in `world` onto `img`: its lines, and its
+/// value as a label. Returns how many labels were drawn. Labels are rasterised at `px` pixels
+/// with `precision` decimal places, and repeated values come from `cache`.
+///
+/// This is a CPU overlay. It runs after the frame is rendered, so it is not hidden by geometry;
+/// use [`render_measurement_label`] with occluders for that.
+#[allow(clippy::too_many_arguments)]
+pub fn measurement_render_system(
+    world: &World,
+    img: &mut RgbaImage,
+    view_proj: DMat4,
+    font: &LabelFont,
+    cache: &mut LabelCache,
+    px: f32,
+    precision: u32,
+    rgba: [u8; 4],
+) -> VizResult<usize> {
+    let mut labels = 0;
+    for (_, m) in world.query_1::<Measurement>() {
+        render_measurement(img, view_proj, m, rgba, None);
+        if render_measurement_label(img, view_proj, m, font, cache, px, precision, rgba, None)? {
+            labels += 1;
+        }
+    }
+    Ok(labels)
 }
 
 /// The point the value text is centred on: the midpoint of a distance, the vertex of an angle,

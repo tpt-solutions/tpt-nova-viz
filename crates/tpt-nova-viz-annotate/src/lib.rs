@@ -16,10 +16,12 @@ mod label;
 mod layout;
 mod ops;
 mod render;
+mod render_driver;
 #[cfg(feature = "render")]
 mod scene;
+mod sdf;
 
-pub use atlas::{AtlasGlyph, TextAtlas};
+pub use atlas::{AtlasGlyph, GlyphMode, TextAtlas};
 pub use components::{
     Annotation, AnnotationId, AnnotationKind, AnnotationLayer, AnnotationStyle, LineStyle,
 };
@@ -37,5 +39,10 @@ pub use ops::{
     AnnotationIds, AnnotationState,
 };
 pub use render::{annotation_segments, render_annotation, render_annotation_occluded};
+pub use render_driver::{AnnotationRenderDriver, CoverageGlyphDriver, DistanceFieldGlyphDriver};
 #[cfg(feature = "render")]
-pub use scene::{annotation_scene_lines, annotation_text_glyphs, render_glyph_atlas, text_glyphs};
+pub use scene::{
+    annotation_render_system, annotation_scene_lines, annotation_text_glyphs, render_glyph_atlas,
+    text_glyphs,
+};
+pub use sdf::{distance_field, SPREAD};

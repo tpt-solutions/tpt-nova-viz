@@ -21,6 +21,8 @@ pub enum PointCloudSource {
     },
 }
 
+impl Component for PointCloudSource {}
+
 /// How points are coloured.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ColorMode {

@@ -6,9 +6,9 @@ use tpt_nova_ecs::World;
 use tpt_nova_viz_core::{Aabb, Color, DMat4, DVec3, ViewParams};
 use tpt_nova_viz_pointcloud::{
     occluders_from_scene, pointcloud_chunks, pointcloud_cleanup_system, pointcloud_lod_system,
-    pointcloud_scene, pointcloud_scene_occluded, pointcloud_stream_system, ChunkStore,
-    ChunkStreamer, ColorMode, LodSettings, Octree, Point, PointCloud, PointCloudSource,
-    StreamState,
+    pointcloud_render_system, pointcloud_scene, pointcloud_scene_occluded,
+    pointcloud_stream_system, ChunkStore, ChunkStreamer, ColorMode, LodSettings, Octree, Point,
+    PointCloud, PointCloudSource, StreamState,
 };
 use tpt_nova_viz_render::{Scene, ScenePoint, SceneTriangle};
 
@@ -25,7 +25,7 @@ fn streamed_cloud_draws_its_colour_on_the_gpu() {
         .map(|i| Point::at(DVec3::new((i % 20) as f64, (i / 20) as f64, 0.0)))
         .collect();
     let octree = Octree::build(pts, 16, 8).unwrap();
-    let dir = std::env::temp_dir().join(format!("tpt-scene-gpu-{}", std::process::id()));
+    let dir = unique_dir("tpt-scene-gpu");
     let _ = std::fs::remove_dir_all(&dir);
     let store = ChunkStore::open(dir).unwrap();
 
@@ -87,7 +87,7 @@ fn cached_world() -> World {
         .map(|i| Point::at(DVec3::new((i % 20) as f64, (i / 20) as f64, 0.0)))
         .collect();
     let octree = Octree::build(pts, 16, 8).unwrap();
-    let dir = std::env::temp_dir().join(format!("tpt-scene-cache-{}", std::process::id()));
+    let dir = unique_dir("tpt-scene-cache");
     let _ = std::fs::remove_dir_all(&dir);
     let mut world = World::new();
     let entity = world.spawn();
@@ -116,6 +116,15 @@ fn cached_world() -> World {
     );
     world.add_resource(streamer);
     world
+}
+
+/// A scratch directory no other call, in this or another test, shares. Tests in one binary run in
+/// parallel, so a directory keyed by process ID alone would be removed under a running test.
+fn unique_dir(prefix: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    std::env::temp_dir().join(format!("{prefix}-{}-{n}", std::process::id()))
 }
 
 fn view_from(eye: DVec3) -> ViewParams {
@@ -227,4 +236,23 @@ fn culled_nodes_leave_the_gpu_frame_unchanged() {
     let a_img = renderer.render(&with_wall, &view, 128, 128).unwrap();
     let b_img = renderer.render(&culled_wall, &view, 128, 128).unwrap();
     assert_eq!(a_img.pixels, b_img.pixels, "culling changed the frame");
+}
+
+#[test]
+fn render_system_draws_the_same_frame_as_the_scene() {
+    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("point cloud render system test")
+    else {
+        return;
+    };
+    let mut world = cached_world();
+    let view = view_from(DVec3::new(10.0, 10.0, 60.0));
+    world.add_resource(view);
+    pointcloud_lod_system(&mut world);
+    pointcloud_stream_system(&mut world);
+
+    let immediate = renderer
+        .render(&pointcloud_scene(&world, BLACK), &view, 128, 128)
+        .unwrap();
+    let system = pointcloud_render_system(&world, &mut renderer, &view, 128, 128, BLACK).unwrap();
+    assert_eq!(immediate.pixels, system.pixels);
 }

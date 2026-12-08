@@ -31,19 +31,21 @@ pub use chunk_store::ChunkStore;
 pub use color::{attenuate_point_size, map_colors};
 pub use components::{ColorMode, PointCloud, PointCloudSource};
 pub use driver::PointCloudLodDriver;
+mod loader_driver;
 pub use generator::{GridGenerator, PointGenerator};
 pub use kdtree::KdTree;
 pub use loader::{
     load_file, load_points, loader_for, parse_las_header, select_strategy, AsciiLoader, LasHeader,
     LasLoader, LoadStrategy, PointLoader,
 };
+pub use loader_driver::{loader_mode_for_size, LoaderMode, PointCloudLoaderDriver};
 pub use octree::{LodSelection, LodSettings, Octree, OctreeIndex, OctreeNode};
 pub use partition::{partition_file, Bucket, BucketStates, Partition, PartitionOptions};
 pub use point::{ChunkId, Point, PointCloudFormat};
 #[cfg(feature = "render")]
 pub use render_scene::{
-    occluders_from_scene, pointcloud_chunks, pointcloud_scene, pointcloud_scene_occluded,
-    pointcloud_scene_with_budget,
+    occluders_from_scene, pointcloud_chunks, pointcloud_render_system, pointcloud_scene,
+    pointcloud_scene_occluded, pointcloud_scene_with_budget,
 };
 pub use stream::{
     pointcloud_cleanup_system, pointcloud_lod_system, pointcloud_stream_system, ChunkStreamer,

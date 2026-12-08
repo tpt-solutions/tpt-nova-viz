@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! GPU scene for a CAD model. Compiled with the `render` feature.
 use crate::CadModel;
-use tpt_nova_viz_core::DVec3;
-use tpt_nova_viz_render::{Scene, SceneTriangle, Shading};
+use tpt_nova_ecs::World;
+use tpt_nova_viz_core::{DVec3, RgbaImage, ViewParams, VizResult};
+use tpt_nova_viz_render::{GpuRenderer, Scene, SceneTriangle, Shading};
 
 /// Colour for a mesh whose material index is out of range: light grey.
 const FALLBACK_RGBA: [u8; 4] = [204, 204, 204, 255];
@@ -37,6 +38,36 @@ pub fn cad_scene(model: &CadModel, shading: Shading) -> Scene {
         }
     }
     scene
+}
+
+/// Builds one GPU scene from every [`CadModel`] component in `world`, shaded by `shading`.
+pub fn cad_world_scene(world: &World, shading: Shading) -> Scene {
+    let mut scene = Scene {
+        shading,
+        ..Default::default()
+    };
+    for (_, model) in world.query_1::<CadModel>() {
+        scene.triangles.extend(cad_scene(model, shading).triangles);
+    }
+    scene
+}
+
+/// ECS system that draws every [`CadModel`] in `world` on the GPU and returns the frame.
+///
+/// The frame is `width` x `height`, seen through `view`, and cleared to `background`. Models
+/// are drawn with their own materials, so a model with no mesh adds nothing.
+pub fn cad_render_system(
+    world: &World,
+    renderer: &mut GpuRenderer,
+    view: &ViewParams,
+    width: u32,
+    height: u32,
+    shading: Shading,
+    background: [u8; 4],
+) -> VizResult<RgbaImage> {
+    let mut scene = cad_world_scene(world, shading);
+    scene.background = background;
+    renderer.render(&scene, view, width, height)
 }
 
 #[cfg(test)]

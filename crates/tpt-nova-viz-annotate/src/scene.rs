@@ -2,12 +2,14 @@
 //! GPU overlay for annotations. The segments become scene lines, drawn in the same pass as the
 //! scene's triangles, so the renderer's depth buffer hides any part that is behind solid
 //! geometry. This replaces the conservative CPU occlusion map for the line overlay.
-use crate::atlas::TextAtlas;
+use crate::atlas::{GlyphMode, TextAtlas};
 use crate::components::{Annotation, AnnotationKind};
 use crate::label::{advance_px, line_height_px, LabelFont, ANCHOR_GAP_PX};
+use crate::ops::AnnotationState;
 use crate::render::annotation_segments;
-use tpt_nova_viz_core::{Color, DVec3, VizResult};
-use tpt_nova_viz_render::{GlyphAtlas, SceneLine, ScreenGlyph};
+use tpt_nova_ecs::World;
+use tpt_nova_viz_core::{Color, DVec3, RgbaImage, ViewParams, VizResult};
+use tpt_nova_viz_render::{GlyphAtlas, GpuRenderer, Scene, SceneLine, ScreenGlyph};
 
 /// Scene lines for the visible annotations, in each one's style colour (with its opacity). `up`
 /// orients arrow heads. Lines are one pixel wide on the GPU, so the style's `line_width` is not
@@ -90,6 +92,48 @@ pub fn annotation_text_glyphs<'a>(
     Ok(out)
 }
 
+/// ECS system that draws the visible annotations over `scene` on the GPU and returns the frame.
+///
+/// `scene` is what the frame draws without annotations: its triangles hide the annotation lines
+/// and text that are behind them, because they share the depth buffer. Annotation lines and text
+/// are added to `scene`, which is then rendered through `view` at `width` x `height`. Only
+/// annotations shown by [`annotation_layer_system`](crate::annotation_layer_system) are drawn:
+/// when its [`AnnotationState`] resource is missing, each annotation's own `visible` flag decides.
+/// Glyphs are placed in `atlas`, which the caller keeps between frames.
+#[allow(clippy::too_many_arguments)]
+pub fn annotation_render_system(
+    world: &World,
+    renderer: &mut GpuRenderer,
+    mut scene: Scene,
+    atlas: &mut TextAtlas,
+    font: &LabelFont,
+    view: &ViewParams,
+    width: u32,
+    height: u32,
+    up: DVec3,
+) -> VizResult<RgbaImage> {
+    let state = world.resource::<AnnotationState>();
+    let shown: Vec<&Annotation> = world
+        .query_1::<Annotation>()
+        .into_iter()
+        .map(|(_, a)| a)
+        .filter(|a| match state {
+            Some(s) => s.visible.contains(&a.id),
+            None => a.visible,
+        })
+        .collect();
+
+    scene
+        .lines
+        .extend(annotation_scene_lines(shown.iter().copied(), up));
+    let glyphs = annotation_text_glyphs(shown.iter().copied(), atlas, font)?;
+    if !glyphs.is_empty() {
+        scene.glyphs.extend(glyphs);
+        scene.glyph_atlas = Some(render_glyph_atlas(atlas));
+    }
+    renderer.render(&scene, view, width, height)
+}
+
 /// The atlas as the render crate's coverage image. Set it as `Scene::glyph_atlas` along with the
 /// glyphs that read it.
 pub fn render_glyph_atlas(atlas: &TextAtlas) -> GlyphAtlas {
@@ -97,6 +141,7 @@ pub fn render_glyph_atlas(atlas: &TextAtlas) -> GlyphAtlas {
         width: atlas.width(),
         height: atlas.height(),
         coverage: atlas.coverage().to_vec(),
+        distance_field: atlas.mode() == GlyphMode::DistanceField,
     }
 }
 

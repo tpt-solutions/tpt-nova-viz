@@ -5,8 +5,32 @@ use tpt_nova_viz_render::{GpuRenderer, Scene, SceneLine, ScenePoint, SceneTriang
 
 const BG: [u8; 4] = [10, 20, 30, 255];
 
-fn renderer() -> Option<GpuRenderer> {
-    tpt_nova_viz_render::gpu_for_test("render gpu test")
+/// Serialises the GPU tests in this binary. Running many devices at once in one process stalled
+/// the driver intermittently, so each test holds this lock while it owns its renderer.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// A renderer that holds the serial lock for as long as it lives.
+struct Serial {
+    _guard: std::sync::MutexGuard<'static, ()>,
+    gpu: GpuRenderer,
+}
+
+impl std::ops::Deref for Serial {
+    type Target = GpuRenderer;
+    fn deref(&self) -> &GpuRenderer {
+        &self.gpu
+    }
+}
+
+impl std::ops::DerefMut for Serial {
+    fn deref_mut(&mut self) -> &mut GpuRenderer {
+        &mut self.gpu
+    }
+}
+
+fn renderer() -> Option<Serial> {
+    let guard = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    tpt_nova_viz_render::gpu_for_test("render gpu test").map(|gpu| Serial { _guard: guard, gpu })
 }
 
 /// A perspective camera at `eye` looking at `target`, with GL-style projection like the
@@ -465,6 +489,7 @@ fn solid_atlas() -> tpt_nova_viz_render::GlyphAtlas {
         width: 4,
         height: 4,
         coverage,
+        distance_field: false,
     }
 }
 
@@ -565,4 +590,41 @@ fn glyph_behind_the_eye_and_glyph_without_an_atlas_are_not_drawn() {
     let mut bare = scene(BG);
     bare.glyphs.push(glyph_at(DVec3::ZERO, red));
     assert_eq!(count(&r.render(&bare, &cam, 32, 32).unwrap()), 0);
+}
+
+/// A 4 by 4 atlas filled with one texel value, read as coverage or as a distance field.
+fn filled_atlas(value: u8, distance_field: bool) -> tpt_nova_viz_render::GlyphAtlas {
+    tpt_nova_viz_render::GlyphAtlas {
+        width: 4,
+        height: 4,
+        coverage: vec![value; 16],
+        distance_field,
+    }
+}
+
+/// The red channel of the centre pixel of a glyph drawn in red over black.
+fn centre_red(r: &mut GpuRenderer, atlas: tpt_nova_viz_render::GlyphAtlas) -> u8 {
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let mut s = scene([0, 0, 0, 255]);
+    s.glyphs.push(glyph_at(DVec3::ZERO, [255, 0, 0, 255]));
+    s.glyph_atlas = Some(atlas);
+    let img = r.render(&s, &cam, 32, 32).unwrap();
+    img.get(16, 16)[0]
+}
+
+#[test]
+fn distance_field_glyph_edge_is_opaque_where_coverage_is_partial() {
+    let Some(mut r) = renderer() else { return };
+    // Texel value 230 is 90% coverage. A coverage glyph draws it 90% opaque; a distance-field
+    // glyph reads 230 as inside the edge and draws it opaque.
+    let coverage = centre_red(&mut r, filled_atlas(230, false));
+    assert!(coverage > 200 && coverage < 240, "coverage drew {coverage}");
+    assert_eq!(centre_red(&mut r, filled_atlas(230, true)), 255);
+}
+
+#[test]
+fn distance_field_glyph_outside_the_edge_is_not_drawn() {
+    let Some(mut r) = renderer() else { return };
+    // Texel value 26 is 0.1 of the way to the edge from outside: nothing is drawn.
+    assert_eq!(centre_red(&mut r, filled_atlas(26, true)), 0);
 }

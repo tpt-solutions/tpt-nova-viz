@@ -167,3 +167,14 @@ fn fs_glyph(i: GlyphOut) -> @location(0) vec4<f32> {
     let coverage = textureLoad(glyph_atlas, vec2<i32>(floor(i.texel)), 0).r;
     return vec4<f32>(i.color.rgb, i.color.a * coverage);
 }
+
+// Distance-field glyphs: the atlas holds a signed distance remapped so that the glyph edge is at
+// 0.5. The edge is blended over about one screen pixel, so it stays smooth when the glyph is
+// drawn larger or smaller than its bitmap.
+@fragment
+fn fs_glyph_sdf(i: GlyphOut) -> @location(0) vec4<f32> {
+    let d = textureLoad(glyph_atlas, vec2<i32>(floor(i.texel)), 0).r;
+    let aa = max(fwidth(d), 0.0001);
+    let coverage = smoothstep(0.5 - aa, 0.5 + aa, d);
+    return vec4<f32>(i.color.rgb, i.color.a * coverage);
+}

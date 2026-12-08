@@ -8,6 +8,8 @@
 //! (`render_model`, z-buffered, flat-shaded). B-rep tessellation and GPU rendering are not
 //! implemented.
 
+mod assembly;
+mod brep;
 mod components;
 mod explode;
 mod gltf;
@@ -23,13 +25,14 @@ mod selection;
 mod step;
 mod stl;
 
+pub use brep::{CadTessellationDriver, EarClipTessellator};
 pub use components::{
     CadMaterial, CadMesh, CadMetadata, CadModel, CadNode, CadParts, CadSource, CadUnits,
 };
 pub use explode::{cad_explode_system, explode_offsets, CadExplode, ExplodeAnimation};
 pub use gltf::{base64_decode, parse_gltf};
 #[cfg(feature = "render")]
-pub use gpu_scene::cad_scene;
+pub use gpu_scene::{cad_render_system, cad_scene, cad_world_scene};
 pub use ifc::parse_ifc;
 pub use material::{material_model, MaterialModel, PbrModel, PhongModel};
 pub use obj::parse_obj;

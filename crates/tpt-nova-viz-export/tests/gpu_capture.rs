@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! GPU frame export. Skips (with a notice) on a machine without a GPU adapter.
+use tpt_nova_ecs::World;
 use tpt_nova_viz_core::{DMat4, DVec3, ViewParams};
-use tpt_nova_viz_export::{export_capture_system, export_gpu_frame, CaptureRequest, CaptureResult};
+use tpt_nova_viz_export::{
+    capture_target_system, export_capture_system, export_gpu_frame, CaptureRequest, CaptureResult,
+};
 use tpt_nova_viz_render::{Scene, ScenePoint};
 
 #[test]
@@ -90,4 +93,66 @@ fn capture_system_writes_the_requested_frame_once() {
         &scene,
         &view
     ));
+}
+
+#[test]
+fn target_capture_writes_the_frame_already_drawn_into_it() {
+    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("target capture test") else {
+        return;
+    };
+    let eye = DVec3::new(0.0, 0.0, 5.0);
+    let view = ViewParams {
+        eye,
+        view_proj: DMat4::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
+            * DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y),
+        fov_y: 1.0,
+        viewport_height_px: 32.0,
+    };
+    let scene = Scene {
+        background: [10, 200, 30, 255],
+        ..Default::default()
+    };
+    // The viewer draws into its target; the capture reads that target back.
+    let target = renderer.create_render_target(32, 32).unwrap();
+    renderer.render_into(&target, &scene, &[], &view);
+    let drawn = renderer.read_target(&target).unwrap();
+
+    let path = std::env::temp_dir().join(format!("tpt-nova-viz-target-{}.png", std::process::id()));
+    let mut world = World::new();
+    world.add_resource(CaptureRequest {
+        path: path.clone(),
+        width: 32,
+        height: 32,
+    });
+    assert!(capture_target_system(&mut world, &renderer, &target));
+    let result = world.remove_resource::<CaptureResult>().unwrap();
+    assert_eq!(result.0.unwrap(), path);
+
+    let written = image::open(&path).unwrap().to_rgba8();
+    assert_eq!(
+        written.as_raw(),
+        &drawn.pixels,
+        "the file is the drawn frame"
+    );
+    assert_eq!(&drawn.pixels[..4], &[10, 200, 30, 255]);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn target_capture_with_the_wrong_size_fails_and_writes_nothing() {
+    let Some(renderer) = tpt_nova_viz_render::gpu_for_test("target capture size test") else {
+        return;
+    };
+    let target = renderer.create_render_target(32, 32).unwrap();
+    let path = std::env::temp_dir().join(format!("tpt-nova-viz-size-{}.png", std::process::id()));
+    let mut world = World::new();
+    world.add_resource(CaptureRequest {
+        path: path.clone(),
+        width: 16,
+        height: 16,
+    });
+    assert!(capture_target_system(&mut world, &renderer, &target));
+    let result = world.remove_resource::<CaptureResult>().unwrap();
+    assert!(result.0.is_err());
+    assert!(!path.exists());
 }

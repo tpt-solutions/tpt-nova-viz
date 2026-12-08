@@ -9,8 +9,8 @@ use crate::{map_colors, ChunkStreamer, LodSelection, OcclusionMap, PointCloud};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use tpt_nova_ecs::{Entity, World};
-use tpt_nova_viz_core::{DVec3, ViewParams};
-use tpt_nova_viz_render::{ChunkKey, Scene, ScenePoint};
+use tpt_nova_viz_core::{DVec3, RgbaImage, ViewParams, VizResult};
+use tpt_nova_viz_render::{ChunkKey, GpuRenderer, Scene, ScenePoint};
 
 /// Detail weights are quantised to this many steps. A node's drawn points change only when its
 /// quantised weight does, so a chunk can be cached under that weight.
@@ -117,6 +117,30 @@ pub fn pointcloud_scene_with_budget(
     max_points: usize,
 ) -> Scene {
     build_scene(world, background, max_points, None)
+}
+
+/// ECS system that draws the streamed point clouds in `world` on the GPU and returns the frame.
+///
+/// Each resident, selected node is drawn from the renderer's chunk cache, so its buffers stay on
+/// the GPU between frames while its key is unchanged. Run `pointcloud_lod_system`,
+/// `pointcloud_stream_system` and `pointcloud_cleanup_system` first. The frame is `width` x
+/// `height` and is cleared to `background`. With no [`ChunkStreamer`] the frame is empty.
+pub fn pointcloud_render_system(
+    world: &World,
+    renderer: &mut GpuRenderer,
+    view: &ViewParams,
+    width: u32,
+    height: u32,
+    background: [u8; 4],
+) -> VizResult<RgbaImage> {
+    let chunks = pointcloud_chunks(world);
+    let refs: Vec<(ChunkKey, &[ScenePoint])> =
+        chunks.iter().map(|(k, v)| (*k, v.as_slice())).collect();
+    let bare = Scene {
+        background,
+        ..Default::default()
+    };
+    renderer.render_with_chunks(&bare, &refs, view, width, height)
 }
 
 /// Like [`pointcloud_scene_with_budget`], and also skips nodes hidden by `occluders`. Build the

@@ -65,7 +65,11 @@ pub struct Scene {
 pub struct GlyphAtlas {
     pub width: u32,
     pub height: u32,
+    /// One byte per texel, row by row. With `distance_field` set, the byte is a signed distance
+    /// remapped so that 128 lies on the glyph's edge, and the glyph is drawn with a smooth edge.
     pub coverage: Vec<u8>,
+    /// Whether `coverage` holds a distance field rather than coverage.
+    pub distance_field: bool,
 }
 
 /// One glyph, drawn screen-aligned over a world point. It is depth-tested like the scene's
@@ -230,6 +234,9 @@ const VERTEX_GRANULE: usize = 6;
 /// Vertices per sprite: two triangles forming its square, generated in the shader.
 const SPRITE_VERTICES: u32 = 6;
 
+/// Glyph vertex buffers, the atlas bind group, and whether the glyphs use distance fields.
+type GlyphDraw = (Vec<(wgpu::Buffer, u32)>, wgpu::BindGroup, bool);
+
 /// Corners of a glyph's two triangles, in units of its width and height (y down).
 const GLYPH_CORNERS: [[f32; 2]; 6] = [
     [0.0, 0.0],
@@ -300,6 +307,7 @@ pub struct GpuRenderer {
     sprites: wgpu::RenderPipeline,
     glyph_layout: wgpu::BindGroupLayout,
     glyph_pipeline: wgpu::RenderPipeline,
+    glyph_sdf_pipeline: wgpu::RenderPipeline,
     pub(crate) volume: crate::raycast::VolumePipeline,
     target: Option<Target>,
     cache: PointCache,
@@ -421,40 +429,45 @@ impl GpuRenderer {
                 bind_group_layouts: &[Some(&uniform_layout), Some(&glyph_layout)],
                 immediate_size: 0,
             });
-        let glyph_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("render-glyphs"),
-            layout: Some(&glyph_pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_glyph"),
-                buffers: &[Some(GlyphVertex::layout())],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_glyph"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: TARGET_FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleList,
-                ..Default::default()
-            },
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(false),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: wgpu::StencilState::default(),
-                bias: wgpu::DepthBiasState::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        // One pipeline per fragment entry point: coverage glyphs and distance-field glyphs.
+        let make_glyph_pipeline = |label: &str, fragment_entry: &str| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&glyph_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &shader,
+                    entry_point: Some("vs_glyph"),
+                    buffers: &[Some(GlyphVertex::layout())],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &shader,
+                    entry_point: Some(fragment_entry),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: TARGET_FORMAT,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: wgpu::PipelineCompilationOptions::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: DEPTH_FORMAT,
+                    depth_write_enabled: Some(false),
+                    depth_compare: Some(wgpu::CompareFunction::Less),
+                    stencil: wgpu::StencilState::default(),
+                    bias: wgpu::DepthBiasState::default(),
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let glyph_pipeline = make_glyph_pipeline("render-glyphs", "fs_glyph");
+        let glyph_sdf_pipeline = make_glyph_pipeline("render-glyphs-sdf", "fs_glyph_sdf");
 
         let volume = crate::raycast::VolumePipeline::new(&device);
         GpuRenderer {
@@ -468,6 +481,7 @@ impl GpuRenderer {
             sprites,
             glyph_layout,
             glyph_pipeline,
+            glyph_sdf_pipeline,
             volume,
             target: None,
             cache: PointCache::new(DEFAULT_POINT_BUDGET_BYTES),
@@ -662,11 +676,7 @@ impl GpuRenderer {
     /// `target`. Chunks not drawn this frame are evicted from the cache afterwards.
     /// Uploads the scene's atlas and glyph vertices for this frame. Returns `None` when there is
     /// nothing to draw. Glyphs whose anchor is at or behind the eye are left out.
-    fn upload_glyphs(
-        &self,
-        scene: &Scene,
-        view: &ViewParams,
-    ) -> Option<(Vec<(wgpu::Buffer, u32)>, wgpu::BindGroup)> {
+    fn upload_glyphs(&self, scene: &Scene, view: &ViewParams) -> Option<GlyphDraw> {
         let atlas = scene.glyph_atlas.as_ref()?;
         if scene.glyphs.is_empty() || atlas.width == 0 || atlas.height == 0 {
             return None;
@@ -739,7 +749,7 @@ impl GpuRenderer {
             self.device.limits().max_buffer_size,
             VERTEX_GRANULE,
         );
-        Some((bufs, bind))
+        Some((bufs, bind, atlas.distance_field))
     }
 
     fn record_frame(
@@ -946,8 +956,12 @@ impl GpuRenderer {
                     pass.draw(0..SPRITE_VERTICES, 0..*count);
                 }
             }
-            if let Some((bufs, bind)) = &glyph_draw {
-                pass.set_pipeline(&self.glyph_pipeline);
+            if let Some((bufs, bind, distance_field)) = &glyph_draw {
+                pass.set_pipeline(if *distance_field {
+                    &self.glyph_sdf_pipeline
+                } else {
+                    &self.glyph_pipeline
+                });
                 pass.set_bind_group(0, &scene_bind, &[]);
                 pass.set_bind_group(1, bind, &[]);
                 for (buf, count) in bufs {
