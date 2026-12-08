@@ -22,7 +22,13 @@ All notable changes to `tpt-nova-viz-measure` are documented here. The format is
 - Measurement history with JSON export (`MeasurementHistory`).
 - ECS integration: `measurement_update_system`, `measurement_input_system`, and the
   `MeasurementCalcDriver` hot-swap between distance strategies.
+- CPU overlay (`render_measurement`): polylines for distance, area and angle legs, an arc at the
+  vertex of an angle (`angle_arc`), and the circle through three points for radius and diameter
+  (`circle_through`).
+- Value labels (`render_measurement_label`, `label_anchor`), rasterised once and cached, with
+  optional occlusion so a label behind solid geometry is skipped.
+- `measurement_render_system`, which draws every visible measurement in a world.
 
 ### Not yet included
-- Rendering of measurements (`measurement_render_system`, `measurement_render_driver`).
-- Arc rendering for angle and radius measurements.
+- Depth-tested line overlays. Lines are drawn on the CPU and ignore depth.
+- The `measurement_render_driver` as a registered `tpt_nova_drivers::Driver`.

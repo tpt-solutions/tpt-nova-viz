@@ -13,6 +13,13 @@ All notable changes to `tpt-nova-viz-cad` are documented here. The format is bas
 - Binary and ASCII STL parser (`parse_stl`).
 - glTF 2.0 and GLB parser for triangle primitives, node hierarchy and PBR materials
   (`parse_gltf`, `base64_decode`).
+- Mesh-level STEP reader (`parse_step`) for `TRIANGULATED_FACE` and
+  `TRIANGULATED_SURFACE_SET`, with units from `SI_UNIT` and colours from styled items.
+- Mesh-level IFC4 reader (`parse_ifc`) for `IfcTriangulatedFaceSet`, applying
+  `IfcLocalPlacement` chains. Unread representations are counted in `skipped_representations`.
+- B-rep tessellation of STEP faces (`brep_faces`) on planar, cylindrical and conical surfaces,
+  with the `CadTessellationDriver` trait and the default `EarClipTessellator`. Faces that are
+  not tessellated are counted in `skipped_faces`.
 - `CadParser` trait and `CadParserRegistry`, which dispatches on file extension (`load_cad`).
 - Background parsing: `parse_async`, `request_cad_load` and `cad_parse_system`, with failures
   recorded in `CadFailure`.
@@ -22,7 +29,12 @@ All notable changes to `tpt-nova-viz-cad` are documented here. The format is bas
 - Section clipping: `SectionPlane`, `clip_model`, `clip_triangle` and `plane_segments`.
 - CPU material models `PhongModel` and `PbrModel` behind the `MaterialModel` trait
   (`material_model`).
+- GPU scene building (feature `render`): `cad_scene`, `cad_world_scene` and
+  `cad_render_system`, with Lambert or PBR shading. Each triangle's metallic and roughness
+  come from its material.
 
 ### Not yet included
-- STEP and IFC parsers, and B-rep tessellation.
-- GPU render system (`cad_render_system`).
+- B-rep geometry beyond planar, cylindrical and conical faces: spheres, B-splines, faces with
+  holes on curved surfaces, and solid (`MANIFOLD_SOLID_BREP`) bodies.
+- Textures on CAD materials.
+- The `cad_tessellation_driver` as a registered `tpt_nova_drivers::Driver`.

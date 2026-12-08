@@ -4,7 +4,7 @@ Export for [tpt-nova-viz](../../README.md): PNG and JPEG images, tiled backgroun
 
 ## Status
 
-**In active development.** The encoders, job system, PDF writer and scene exporters are written, but at the time of writing the crate does not compile because it depends on `tpt-nova-viz-volume`, which is also in progress. Treat this README as the intended scope until the crate builds again.
+The encoders, job system, PDF writer, scene exporters and GPU capture are implemented and compile with the workspace. GPU capture is checked by tests that need an adapter (see `tpt-nova-viz-render`).
 
 ## Features
 
@@ -31,6 +31,12 @@ Tiled rendering keeps memory bounded for high-resolution output: the image is pr
 
 - `write_obj`, `write_stl_binary` and `write_gltf` export scene geometry. `SceneExporter` is the trait they share.
 
+**GPU capture**
+
+- `export_gpu_frame` renders a `Scene` through a `ViewParams` on the GPU at a given size and writes it to a file, with the format taken from the extension.
+- `export_capture_system` handles a `CaptureRequest`: it draws the frame named by the request and writes it, recording the outcome in `CaptureResult`.
+- `capture_target_system` writes the frame already drawn into a `RenderTarget`. The viewer uses it to save what the screen shows, without drawing the scene again.
+
 **Video**
 
 - `encode_mp4` runs an external `ffmpeg` binary over a sequence of frame images. `ffmpeg_args` builds the argument list, which can be inspected.
@@ -38,9 +44,8 @@ Tiled rendering keeps memory bounded for high-resolution output: the image is pr
 
 ## Not yet implemented
 
-- Framebuffer capture from a live GPU. Images come from the CPU renderers in `tpt-nova-viz-volume`.
-- GPU-driven high-resolution tiled capture.
-- `export_capture_system` and the `export_encoder_driver` / `export_scene_driver` drivers.
+- Tiling a single GPU frame larger than the render target. The viewer's export renders at a multiple of the viewport on a worker thread instead.
+- The `export_encoder_driver` and `export_scene_driver` as registered drivers. Encoders and exporters are traits, `ImageEncoder` and `SceneExporter`.
 
 Tracked in [TODO.md](../../TODO.md) under Phase 7.
 
@@ -85,6 +90,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 | `ExportSettings`, `ExportFormat`, `ExportStatus` | Job configuration and state |
 | `PdfPage`, `PdfText`, `PdfLine`, `PageSize` | Vector PDF content |
 | `SceneExporter` | Scene geometry export |
+| `CaptureRequest`, `CaptureResult` | GPU frame capture through ECS |
 
 ## Testing
 

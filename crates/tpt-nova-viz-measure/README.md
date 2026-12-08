@@ -20,12 +20,14 @@ Input points must be in metres. Convert model units with `CadUnits::convert` fir
 
 ## Overlay
 
-`render_measurement` draws each visible measurement into an RGBA image: distance as an open polyline, angles as two legs with an arc at the vertex, radius and diameter as the circle through their three points, and area as a closed outline. Volumes draw nothing. Text labels are not drawn.
+`render_measurement` draws each visible measurement into an RGBA image: distance as an open polyline, angles as two legs with an arc at the vertex (`angle_arc`), radius and diameter as the circle through their three points (`circle_through`), and area as a closed outline. Volumes draw nothing.
+
+`render_measurement_label` draws the value as text above the measurement (`label_anchor`), rasterised with the bundled font from `tpt-nova-viz-annotate` and cached between frames. Pass occluders to hide a label whose anchor is behind solid geometry. `measurement_render_system` runs the whole overlay over a world. It is a CPU overlay, so it is drawn after the frame and is not hidden by geometry unless occluders are given.
 
 ## Not yet implemented
 
-- Text labels (needs a font).
-- The `measurement_render_driver` as a registered driver.
+- Depth-tested line overlays. Lines are drawn with the CPU rasteriser and ignore depth.
+- The `measurement_render_driver` as a registered `Driver`.
 
 Tracked in [TODO.md](../../TODO.md) under Phase 3.
 

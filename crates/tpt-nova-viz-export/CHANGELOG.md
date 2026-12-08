@@ -17,8 +17,11 @@ All notable changes to `tpt-nova-viz-export` are documented here. The format is 
   `SceneExporter`).
 - MP4 encoding through an external `ffmpeg` process (`encode_mp4`, `ffmpeg_args`). No ffmpeg
   library is linked. If `ffmpeg` is missing, the call returns `VizError::MissingTool`.
+- GPU frame capture (`export_gpu_frame`) that renders a scene through `tpt-nova-viz-render`
+  and writes it to a file, with the format taken from the extension.
+- `export_capture_system` (with `CaptureRequest` and `CaptureResult`) and
+  `capture_target_system`, which writes the frame already drawn into a render target.
 
 ### Not yet included
-- Framebuffer capture from a live GPU. Images come from the CPU renderers in
-  `tpt-nova-viz-volume`.
-- High-resolution tiled capture from a GPU render pass.
+- Tiling one GPU frame larger than the render target.
+- The `export_encoder_driver` and `export_scene_driver` as registered drivers.

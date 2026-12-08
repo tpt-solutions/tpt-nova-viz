@@ -18,15 +18,20 @@ Point cloud loading, spatial chunking, level-of-detail selection and streaming f
 - **Octree** (`Octree::build`): splits on the octant of each node's bounds.
 - **k-d tree** (`KdTree::build`): balanced median splits along the widest axis, with tight bounds per node so cells never overlap.
 
-Both produce the same node layout and use the same screen-space-error selection (`select_nodes`), with frustum culling.
+Both produce the same node layout and use the same screen-space-error selection (`select_nodes`), with frustum culling and a cross-fade between levels (`detail_weight`).
 
 ## Streaming and storage
+
+- `OctreeBuilder` and `build_octree_from_file` build the octree out of core. Points are spilled to one file in batches, then each node's points are split into one file per octant, and each child is built before the next. Memory is set by the chunk capacity, not the point count. The result matches `Octree::build` for the same points, except for a leaf at the depth limit, which must fit in memory.
+- `partition_file` handles inputs larger than RAM: it streams the file twice into grid-bucket files on disk. `Partition::states` then builds one bucket's octree at a time into a chunk store.
+- `PointCloudLoaderDriver` is a registered `tpt_nova_drivers::Driver` that loads file-backed clouds. `loader_mode_for_size` picks the bulk or streaming version from the file size and RAM budget. Swapping the version changes how clouds not yet loaded are read.
 
 - `pointcloud_lod_system` recomputes each cloud's selection, and `pointcloud_stream_system` makes selected nodes resident up to a per-tick load budget. `pointcloud_cleanup_system` evicts least-recently-used nodes beyond the point budget.
 - `ChunkStore` writes each node's points to one file and reads them back, with validation of headers and lengths. `StreamState` keeps only the node hierarchy in memory and reads node points back from the store when they become resident.
 - `PointCloudLodDriver` runs the LOD pass as a registered `tpt_nova_drivers::Driver`.
 - With the `render` feature, `pointcloud_chunks` gives each selected node's drawn points as cacheable chunks for `GpuRenderer::render_with_chunks`, which keeps their buffers on the GPU between frames under a byte budget.
-- With the `render` feature, `pointcloud_scene` builds a `tpt_nova_viz_render::Scene` from each cloud's selected, resident points, coloured and sized by the cloud's style. Draw it with `GpuRenderer`. The feature is off by default so the crate builds without wgpu.
+- With the `render` feature, `pointcloud_scene` builds a `tpt_nova_viz_render::Scene` from each cloud's selected, resident points, coloured and sized by the cloud's style. `pointcloud_scene_with_budget` caps the points per frame. `pointcloud_render_system` writes the scene into the world. Draw it with `GpuRenderer`. The feature is off by default so the crate builds without wgpu.
+- With the `render` feature, `pointcloud_scene_occluded` skips nodes hidden by solid geometry. Build the occluders for a frame with `occluders_from_scene`.
 
 ## Colour
 
@@ -35,10 +40,10 @@ Both produce the same node layout and use the same screen-space-error selection 
 ## Not yet implemented
 
 - LAS point formats 6–10, and LAZ/E57 colour and extra-byte fields beyond RGB and intensity.
-- Streaming LAZ (it is buffered, not streamed).
-- Out-of-core preprocessing: `partition_file` streams LAS, LAZ, PTS or XYZ input twice (bounds, then scatter) into grid-bucket files on disk. `Partition::states` then builds one bucket's octree at a time and writes it to a chunk store, so only one bucket is in memory during the build. Buckets must fit in memory, and over-full buckets are not split again. E57 is not streamed.
-- Occlusion culling is conservative and only counts single triangles as occluders (see `OcclusionMap`). Seamless transitions are a screen-door dither: the octree splits weight across the band and `pointcloud_scene` draws by position hash. The k-d tree has no cross-fade. Sprites are per-vertex quads, not GPU instancing.
-- A quadtree (2D only, not relevant to 3D clouds).
+- Streaming LAZ (it is buffered, not streamed) and streaming E57 (it is read in memory).
+- Splitting an over-full bucket in `partition_file`. A bucket must fit in memory when it is built.
+- Occlusion is conservative: `OcclusionMap` (in `tpt-nova-viz-core`) stores a depth per grid cell, so a node is culled only when it is certainly behind solid geometry.
+- Textured or anti-aliased point sprites. Sprites are round and flat-coloured.
 
 Tracked in [TODO.md](../../TODO.md) under Phase 1.
 

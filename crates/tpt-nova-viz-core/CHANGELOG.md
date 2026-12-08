@@ -17,3 +17,7 @@ All notable changes to `tpt-nova-viz-core` are documented here. The format is ba
 - `rebase` and `widen`: conversion between `f64` world space and `f32` camera-relative space.
 - `VizError` and `VizResult`: shared error type with `std::error::Error` and `From<std::io::Error>`.
 - Re-exports of the `glam` math types used across the workspace.
+- Software line rasteriser: `project_to_pixels`, `draw_line` (with `Dash` patterns and
+  clipping) and `draw_world_polyline`.
+- `OcclusionMap` and `DEFAULT_GRID`: a per-cell depth map of solid geometry, with triangles
+  covering the cells they overlap, for conservative occlusion tests.

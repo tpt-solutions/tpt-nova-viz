@@ -6,7 +6,7 @@ Typical sources are medical CT and MRI scans, industrial CT, and gridded scienti
 
 ## Status
 
-**In active development.** The crate builds, and its 24 unit tests cover the loaders, transfer functions, slicing, clipping, the CPU raycaster and isosurface extraction. The CPU paths are verified by tests; the GPU path is not started.
+**In active development.** The CPU and GPU renderers, the loaders, transfer functions, slicing, clipping and isosurface extraction are implemented and tested. The GPU path shares its shader with `tpt-nova-viz-render` and is checked against the CPU renderer on a GPU machine.
 
 ## Features
 
@@ -14,7 +14,7 @@ Typical sources are medical CT and MRI scans, industrial CT, and gridded scienti
 
 - **Raw**: `load_raw(bytes, dims, spacing, ...)` takes explicit dimensions and voxel spacing. `parse_raw_format` reads the scalar type. Raw files carry no header, so dimensions must be supplied.
 - **NRRD**: `load_nrrd` and `parse_nrrd`, for raw and ASCII encodings with inline data.
-- **DICOM**: `load_dicom_slices` reads a stack of slices into one volume and returns `DicomInfo`. Scope is grayscale with implicit or explicit VR, uncompressed or RLE-compressed (`1.2.840.10008.1.2.5`, decoded by `rle::decode_frame`).
+- **DICOM**: `load_dicom_slices` reads a stack of slices into one volume and returns `DicomInfo`. `load_dicom_dir` does the same for a folder. Slices are stacked by `ImagePositionPatient` along the slice normal when every file has it, and by file name otherwise. Scope is grayscale with implicit or explicit VR, uncompressed or RLE-compressed (`1.2.840.10008.1.2.5`, decoded by `rle::decode_frame`).
 - **Dispatch**: `load_volume` loads a `VolumeDataSource`, and `source_for_path` infers the source from a file path. A raw source cannot be loaded through `load_volume` alone, because it needs dimensions. Call `load_raw` directly.
 - `VolumeData`, `VolumeFormat` and `VolumeDataSource` describe a volume and where it came from.
 
@@ -30,7 +30,8 @@ Typical sources are medical CT and MRI scans, industrial CT, and gridded scienti
 
 **Rendering**
 
-- `render_dvr_gpu` is the same renderer on the GPU (`tpt-nova-viz-render`). It takes a `GpuRenderer` and matches `render_dvr` to within about one level per channel on the test volume. The transfer function is sampled into a 256-entry table, and the volume is uploaded on each call.
+- `render_dvr_gpu` is the same renderer on the GPU (`tpt-nova-viz-render`). It takes a `GpuRenderer` and matches `render_dvr` to within about one level per channel on the test volume. The transfer function is sampled into a 256-entry table (`LUT_SIZE`). `render_dvr_gpu` uploads the volume on every call. To render one volume from many cameras, call `upload_volume` once and then `render_dvr_uploaded` or `render_dvr_uploaded_into`.
+- `volume_upload_system` is an ECS system that uploads each volume entity to the GPU once, and reports the result as `VolumeUploadReport`. The uploaded volumes are kept in `GpuVolumes`.
 - `render_dvr` is a CPU direct volume renderer. It casts rays from a `RayCamera` (eye, target, up and field of view) through the volume, accumulating colour and opacity along each ray. `RenderOptions` sets the quality parameters.
 - `render_dvr_region` renders a sub-region, so a large image can be produced tile by tile.
 
@@ -45,8 +46,8 @@ Typical sources are medical CT and MRI scans, industrial CT, and gridded scienti
 ## Not yet implemented
 
 - Marching cubes. Isosurfaces use marching tetrahedra instead (see above).
-- An interactive transfer-function editor.
 - Compressed DICOM transfer syntaxes other than RLE (JPEG, JPEG 2000 and the rest). These return `Unsupported`.
+- A transfer-function editor in this crate. The interactive editor is in the desktop viewer, `tpt-nova-viz-ui`.
 
 Tracked in [TODO.md](../../TODO.md) under Phase 5.
 

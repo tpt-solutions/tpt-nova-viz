@@ -2,11 +2,17 @@
 
 Facade crate for [tpt-nova-viz](../../README.md). It re-exports every subsystem behind a feature flag, and registers resources, systems and drivers with `tpt-nova-ecs` and `tpt-nova-drivers`.
 
+## Modules
+
+Each enabled subsystem is re-exported as a module of the facade: `tpt_nova_viz::pointcloud`, `cad`, `measure`, `annotate`, `volume`, `camera` and `export`. `core` re-exports `tpt-nova-viz-core`.
+
 ## Features
 
 `default` enables all of them. Disable a subsystem by turning off its feature:
 
 `pointcloud`, `cad`, `measure`, `annotate`, `volume`, `camera`, `export`.
+
+The GPU systems live in the subsystem crates behind their own `render` feature (for example `tpt-nova-viz-cad/render`). The facade does not enable them, so a host that draws with `tpt-nova-viz-render` adds those systems to its own schedule.
 
 ## Installing into a world
 

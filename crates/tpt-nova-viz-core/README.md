@@ -8,6 +8,7 @@ Shared types for [tpt-nova-viz](../../README.md):
 - `Color`, `RgbaImage` (with blit), and `VizError` / `VizResult`.
 - `FrameTime`, the per-frame delta resource.
 - A software line rasteriser: `project_to_pixels`, `draw_line` (with dashes and clipping) and `draw_world_polyline`. The CPU overlays in the measure and annotate crates use these.
+- `OcclusionMap`: a per-cell depth map of solid geometry for one view, built from triangles. A point, label or line is hidden only when it is certainly behind a surface, so the test is conservative. Used by the point cloud and annotation crates.
 
 There are no GPU or windowing dependencies.
 
