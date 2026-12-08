@@ -1,0 +1,26 @@
+[package]
+name = "tpt-nova-viz-cli"
+description = "Headless command line for tpt-nova-viz: inspect, measure, convert and render files, plus an MCP server over stdio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "tpt_nova_viz_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tpt-nova-viz"
+path = "src/main.rs"
+
+[dependencies]
+tpt-nova-viz-core.workspace = true
+tpt-nova-viz-pointcloud.workspace = true
+tpt-nova-viz-cad.workspace = true
+tpt-nova-viz-measure.workspace = true
+tpt-nova-viz-volume.workspace = true
+tpt-nova-viz-export.workspace = true
+serde_json.workspace = true
