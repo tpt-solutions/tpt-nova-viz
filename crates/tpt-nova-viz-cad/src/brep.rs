@@ -2,15 +2,16 @@
 //! Tessellation of B-rep faces in STEP files.
 //!
 //! Three surfaces are tessellated. A `PLANE` face has one outer loop of straight `LINE` edges and
-//! no holes. A `CYLINDRICAL_SURFACE` or `CONICAL_SURFACE` face has one outer loop of `LINE` and
-//! `CIRCLE` edges and no holes; a band between two full circles is zippered into a strip, and other loops are
+//! any number of holes, bridged into the outline before triangulation. A `CYLINDRICAL_SURFACE`,
+//! `CONICAL_SURFACE` or `SPHERICAL_SURFACE` face has one outer loop of `LINE` and `CIRCLE` edges and
+//! no holes; a band between two full circles is zippered into a strip (a sphere zone also gets
+//! intermediate rings), a cone that ends at its apex is a fan, and other loops are
 //! triangulated in the cylinder's flat (angle, height) domain. Each such face becomes one mesh,
 //! as a tessellated face does. Any other face is skipped and counted, so the result says what was
 //! left out.
 //!
 //! The triangulation is behind [`CadTessellationDriver`], so another tessellator can replace it.
-//! The default, [`EarClipTessellator`], clips ears from a polygon, so it handles concave outlines
-//! but not holes, which the face reader skips.
+//! The default, [`EarClipTessellator`], clips ears from a polygon, so it handles concave outlines.
 use crate::assembly::placement;
 use crate::step::{Param, StepFile};
 use std::f64::consts::TAU;
@@ -38,6 +39,9 @@ pub struct EarClipTessellator;
 /// Cross products at or below this are treated as collinear.
 const EPS: f64 = 1e-12;
 
+/// Points closer than this are the same point.
+const SAME: f64 = 1e-9;
+
 impl CadTessellationDriver for EarClipTessellator {
     fn name(&self) -> &'static str {
         "ear_clip"
@@ -52,15 +56,7 @@ impl CadTessellationDriver for EarClipTessellator {
         if normal == DVec3::ZERO {
             return None;
         }
-        // An orthonormal basis of the plane, with `v = normal x u`, so counter-clockwise in
-        // (u, v) is counter-clockwise about the normal.
-        let helper = if normal.x.abs() < 0.9 {
-            DVec3::X
-        } else {
-            DVec3::Y
-        };
-        let u = normal.cross(helper).normalize();
-        let v = normal.cross(u);
+        let (u, v) = plane_basis(normal);
         let p: Vec<DVec2> = polygon
             .iter()
             .map(|q| DVec2::new(q.dot(u), q.dot(v)))
@@ -72,10 +68,13 @@ impl CadTessellationDriver for EarClipTessellator {
             let m = ring.len();
             let ear = (0..m).find(|&i| {
                 let (a, b, c) = (ring[(i + m - 1) % m], ring[i], ring[(i + 1) % m]);
+                // A point on a corner (a bridge end, which is listed twice) does not block the ear.
+                let coincides =
+                    |q: DVec2| [p[a], p[b], p[c]].iter().any(|r| (*r - q).length() < SAME);
                 convex(p[a], p[b], p[c])
                     && !ring
                         .iter()
-                        .any(|&k| k != a && k != b && k != c && inside(p[k], p[a], p[b], p[c]))
+                        .any(|&k| !coincides(p[k]) && inside(p[k], p[a], p[b], p[c]))
             })?;
             let (a, b, c) = (ring[(ear + m - 1) % m], ring[ear], ring[(ear + 1) % m]);
             tris.push([a, b, c]);
@@ -92,6 +91,45 @@ impl CadTessellationDriver for EarClipTessellator {
 
 fn cross2(a: DVec2, b: DVec2) -> f64 {
     a.x * b.y - a.y * b.x
+}
+
+/// An orthonormal basis (u, v) of the plane with normal `normal`, where `v = normal x u`, so
+/// counter-clockwise in (u, v) is counter-clockwise about the normal.
+fn plane_basis(normal: DVec3) -> (DVec3, DVec3) {
+    let normal = normal.normalize_or_zero();
+    let helper = if normal.x.abs() < 0.9 {
+        DVec3::X
+    } else {
+        DVec3::Y
+    };
+    let u = normal.cross(helper).normalize();
+    (u, normal.cross(u))
+}
+
+/// Signed area of a polygon: positive when it runs counter-clockwise.
+fn signed_area(poly: &[DVec2]) -> f64 {
+    let n = poly.len();
+    (0..n)
+        .map(|i| cross2(poly[i], poly[(i + 1) % n]))
+        .sum::<f64>()
+        / 2.0
+}
+
+/// Whether `q` is inside or on the triangle `a, b, c`, whichever way it winds.
+fn in_triangle(q: DVec2, a: DVec2, b: DVec2, c: DVec2) -> bool {
+    let (d1, d2, d3) = (
+        cross2(b - a, q - a),
+        cross2(c - b, q - b),
+        cross2(a - c, q - c),
+    );
+    let neg = d1 < -EPS || d2 < -EPS || d3 < -EPS;
+    let pos = d1 > EPS || d2 > EPS || d3 > EPS;
+    !(neg && pos)
+}
+
+/// The point `p` in the plane basis `(u, v)`.
+fn project(p: DVec3, u: DVec3, v: DVec3) -> DVec2 {
+    DVec2::new(p.dot(u), p.dot(v))
 }
 
 /// Whether the corner `b` turns left (counter-clockwise), so it can be clipped.
@@ -128,6 +166,7 @@ pub(crate) fn brep_faces(file: &StepFile, tessellator: &dyn CadTessellationDrive
     for (id, args) in file.find_all_with_ids("ADVANCED_FACE") {
         match planar_face(file, args, tessellator)
             .or_else(|| cylindrical_face(file, args, tessellator))
+            .or_else(|| crate::bspline::bspline_face(file, args))
         {
             Some((name, points, tris)) => out.faces.push(BrepFace {
                 id,
@@ -141,7 +180,7 @@ pub(crate) fn brep_faces(file: &StepFile, tessellator: &dyn CadTessellationDrive
     out
 }
 
-type Face = (String, Vec<DVec3>, Vec<[i64; 3]>);
+pub(crate) type Face = (String, Vec<DVec3>, Vec<[i64; 3]>);
 
 fn planar_face(
     file: &StepFile,
@@ -149,24 +188,52 @@ fn planar_face(
     tessellator: &dyn CadTessellationDriver,
 ) -> Option<Face> {
     let name = args.first()?.as_str().unwrap_or("").to_owned();
-    // One outer bound and no holes.
+    // One outer bound, and any number of holes.
     let mut outer = None;
+    let mut holes = Vec::new();
     for bound in args.get(1)?.as_list()? {
         let entity = file.entity(ref_of(bound)?)?;
         match entity.name.as_str() {
             "FACE_OUTER_BOUND" if outer.is_none() => outer = Some(entity),
+            "FACE_BOUND" => holes.push(entity),
             _ => return None,
         }
     }
     let outer = outer?;
-    let loop_orientation = is_true(outer.args.get(2));
     let surface = file.entity(ref_arg(args, 2)?)?;
     if surface.name != "PLANE" {
         return None;
     }
     let same_sense = is_true(args.get(3));
 
-    let edge_loop = file.entity(ref_arg(&outer.args, 1)?)?;
+    let outer_points = loop_points(file, &outer.args)?;
+    let normal = newell_normal(&outer_points);
+    let hole_points = holes
+        .iter()
+        .map(|bound| loop_points(file, &bound.args))
+        .collect::<Option<Vec<_>>>()?;
+    let points = if hole_points.is_empty() {
+        outer_points
+    } else {
+        bridge_holes(&outer_points, hole_points, normal)?
+    };
+
+    let normal = newell_normal(&points);
+    let triangles = tessellator.triangulate(&points, normal)?;
+    let tris = triangles
+        .into_iter()
+        .map(|[a, b, c]| {
+            let t = if same_sense { [a, b, c] } else { [a, c, b] };
+            t.map(|i| i as i64 + 1)
+        })
+        .collect();
+    Some((name, points, tris))
+}
+
+/// The points of one bound's loop of straight `LINE` edges, in the order the bound runs.
+fn loop_points(file: &StepFile, bound: &[Param]) -> Option<Vec<DVec3>> {
+    let loop_orientation = is_true(bound.get(2));
+    let edge_loop = file.entity(ref_arg(bound, 1)?)?;
     if edge_loop.name != "EDGE_LOOP" {
         return None;
     }
@@ -194,17 +261,98 @@ fn planar_face(
     if points.len() < 3 {
         return None;
     }
+    Some(points)
+}
 
-    let normal = newell_normal(&points);
-    let triangles = tessellator.triangulate(&points, normal)?;
-    let tris = triangles
-        .into_iter()
-        .map(|[a, b, c]| {
-            let t = if same_sense { [a, b, c] } else { [a, c, b] };
-            t.map(|i| i as i64 + 1)
-        })
-        .collect();
-    Some((name, points, tris))
+/// Joins every hole to `outer` with a bridge, so the result is one polygon with the holes cut out.
+/// The outline is made counter-clockwise and each hole clockwise, both about `normal`. Holes
+/// further right are bridged first, so each bridge is cast into the outline as it stands.
+fn bridge_holes(outer: &[DVec3], mut holes: Vec<Vec<DVec3>>, normal: DVec3) -> Option<Vec<DVec3>> {
+    if normal.normalize_or_zero() == DVec3::ZERO {
+        return None;
+    }
+    let (u, v) = plane_basis(normal);
+    let mut poly = outer.to_vec();
+    let outline: Vec<DVec2> = poly.iter().map(|&p| project(p, u, v)).collect();
+    if signed_area(&outline) < 0.0 {
+        poly.reverse();
+    }
+    for hole in &mut holes {
+        let ring: Vec<DVec2> = hole.iter().map(|&p| project(p, u, v)).collect();
+        if signed_area(&ring) > 0.0 {
+            hole.reverse();
+        }
+    }
+    let max_x = |hole: &[DVec3]| hole.iter().map(|p| p.dot(u)).fold(f64::MIN, f64::max);
+    holes.sort_by(|a, b| max_x(b).total_cmp(&max_x(a)));
+    for hole in &holes {
+        poly = bridge_one(&poly, hole, u, v)?;
+    }
+    Some(poly)
+}
+
+/// Bridges one clockwise hole into the counter-clockwise polygon `poly`. The bridge runs from the
+/// hole's rightmost point to a vertex of `poly` that it can see, and the hole is then walked once
+/// and back to that point. The bridge end is listed twice, once before the hole and once after.
+fn bridge_one(poly: &[DVec3], hole: &[DVec3], u: DVec3, v: DVec3) -> Option<Vec<DVec3>> {
+    let p2: Vec<DVec2> = poly.iter().map(|&p| project(p, u, v)).collect();
+    let n = p2.len();
+    let m = (0..hole.len()).max_by(|&a, &b| {
+        project(hole[a], u, v)
+            .x
+            .total_cmp(&project(hole[b], u, v).x)
+    })?;
+    let mp = project(hole[m], u, v);
+
+    // The nearest edge of the outline that the ray from `mp` towards +x crosses.
+    let mut hit: Option<(f64, usize)> = None;
+    for i in 0..n {
+        let (a, b) = (p2[i], p2[(i + 1) % n]);
+        if (a.y > mp.y) == (b.y > mp.y) {
+            continue;
+        }
+        let x = a.x + (mp.y - a.y) * (b.x - a.x) / (b.y - a.y);
+        let closer = match hit {
+            None => true,
+            Some((best, _)) => x < best,
+        };
+        if x >= mp.x && closer {
+            hit = Some((x, i));
+        }
+    }
+    let (ix, edge) = hit?;
+    let (ia, ib) = (edge, (edge + 1) % n);
+    // The bridge goes to the end of the hit edge that is further right.
+    let mut target = if p2[ia].x > p2[ib].x { ia } else { ib };
+
+    // A reflex vertex inside the triangle (mp, corner, target) would block the bridge. The one
+    // nearest the ray takes its place.
+    let corner = DVec2::new(ix, mp.y);
+    let apex = p2[target];
+    let mut best_angle = f64::INFINITY;
+    for j in 0..n {
+        if j == target {
+            continue;
+        }
+        let (prev, cur, next) = (p2[(j + n - 1) % n], p2[j], p2[(j + 1) % n]);
+        let reflex = cross2(cur - prev, next - cur) < -EPS;
+        if reflex && (cur - apex).length() > SAME && in_triangle(cur, mp, corner, apex) {
+            let angle = (cur.y - mp.y).abs().atan2(cur.x - mp.x);
+            if angle < best_angle {
+                best_angle = angle;
+                target = j;
+            }
+        }
+    }
+
+    let mut merged = Vec::with_capacity(n + hole.len() + 2);
+    merged.extend_from_slice(&poly[..=target]);
+    for k in 0..=hole.len() {
+        merged.push(hole[(m + k) % hole.len()]);
+    }
+    merged.push(poly[target]);
+    merged.extend_from_slice(&poly[target + 1..]);
+    Some(merged)
 }
 
 /// A run of sampled points along one oriented edge of a loop.
@@ -243,7 +391,7 @@ fn cylindrical_face(
     let surface = file.entity(ref_arg(args, 2)?)?;
     if !matches!(
         surface.name.as_str(),
-        "CYLINDRICAL_SURFACE" | "CONICAL_SURFACE"
+        "CYLINDRICAL_SURFACE" | "CONICAL_SURFACE" | "SPHERICAL_SURFACE" | "TOROIDAL_SURFACE"
     ) {
         return None;
     }
@@ -257,33 +405,75 @@ fn cylindrical_face(
     let same_sense = is_true(args.get(3));
     let edges = loop_samples(file, loop_id)?;
 
-    let (points, tris) = match edges.iter().filter(|e| e.circle).collect::<Vec<_>>()[..] {
-        [a, b] if a.closed && b.closed => band(a, b, origin, x, y)?,
-        _ => {
-            let points: Vec<DVec3> = edges
-                .iter()
-                .flat_map(|e| e.points.iter().copied())
-                .collect();
-            if points.len() < 3 {
-                return None;
-            }
-            let uv = unwrapped_uv(&points, origin, x, y, z);
-            let triangles = tess.triangulate(&uv, newell_normal(&uv))?;
-            (points, triangles)
+    // The general case: triangulate the whole loop in the cylinder's (angle, height) domain.
+    let general = || -> Option<(Vec<DVec3>, Vec<[usize; 3]>)> {
+        let points: Vec<DVec3> = edges
+            .iter()
+            .flat_map(|e| e.points.iter().copied())
+            .collect();
+        if points.len() < 3 {
+            return None;
         }
+        let uv = unwrapped_uv(&points, origin, x, y, z);
+        let triangles = tess.triangulate(&uv, newell_normal(&uv))?;
+        Some((points, triangles))
+    };
+    let circles: Vec<&EdgeSamples> = edges.iter().filter(|e| e.circle).collect();
+    // A sphere or torus is only handled as a zone between two circles: the flat (angle, height)
+    // domain does not describe its other loops.
+    let sphere = if surface.name == "SPHERICAL_SURFACE" {
+        Some(surface.args.get(2)?.as_f64()?)
+    } else {
+        None
+    };
+    let torus = if surface.name == "TOROIDAL_SURFACE" {
+        Some((
+            surface.args.get(2)?.as_f64()?,
+            surface.args.get(3)?.as_f64()?,
+        ))
+    } else {
+        None
+    };
+    let (points, tris) = match circles[..] {
+        [a, b] if a.closed && b.closed => match (sphere, torus) {
+            (Some(radius), _) => sphere_zone(a, b, origin, x, y, z, radius)?,
+            (_, Some(radii)) => torus_zone(a, b, origin, x, y, z, radii)?,
+            _ => band(a, b, origin, x, y)?,
+        },
+        [ring] if ring.closed && sphere.is_some() => {
+            sphere_cap(&edges, ring, origin, x, y, z, sphere?)?
+        }
+        _ if sphere.is_some() || torus.is_some() => return None,
+        [ring] if ring.closed => match apex_fan(&edges, ring, origin, z) {
+            Some(fan) => fan,
+            None => general()?,
+        },
+        _ => general()?,
     };
 
-    // Face outward (or inward) by the radial direction at each triangle's centre.
+    // Face outward (or inward) at each triangle's centre. A cylinder or cone is judged by its
+    // horizontal radial direction, a sphere by its direction from the centre, and a torus by its
+    // direction from the tube's centre circle, since the inside of a torus faces the axis.
     let sense = if same_sense { 1.0 } else { -1.0 };
+    let outward = |centre: DVec3| -> DVec3 {
+        if let Some((major, _)) = torus {
+            let d = centre - origin;
+            let horizontal = d - z * d.dot(z);
+            centre - (origin + horizontal.normalize_or_zero() * major)
+        } else if sphere.is_some() {
+            centre - origin
+        } else {
+            let d = centre - origin;
+            d - z * d.dot(z)
+        }
+    };
     let tris = tris
         .into_iter()
         .map(|[a, b, c]| {
             let (pa, pb, pc) = (points[a], points[b], points[c]);
             let normal = (pb - pa).cross(pc - pa);
             let centre = (pa + pb + pc) / 3.0;
-            let d = centre - origin;
-            let radial = d - z * d.dot(z);
-            let t = if normal.dot(radial) * sense < 0.0 {
+            let t = if normal.dot(outward(centre)) * sense < 0.0 {
                 [a, c, b]
             } else {
                 [a, b, c]
@@ -292,6 +482,167 @@ fn cylindrical_face(
         })
         .collect();
     Some((name, points, tris))
+}
+
+/// Triangles of a strip of `segments` steps between two rings of `n` points each. Ring `k` starts
+/// at index `k * n`, and the points of each ring are in the same angular order.
+fn zone_strip(segments: usize, n: usize) -> Vec<[usize; 3]> {
+    let mut tris = Vec::with_capacity(2 * segments * n);
+    for k in 0..segments {
+        for j in 0..n {
+            let (p, q) = (k * n + j, k * n + (j + 1) % n);
+            let (r, s) = (p + n, q + n);
+            tris.push([p, q, s]);
+            tris.push([p, s, r]);
+        }
+    }
+    tris
+}
+
+/// A zone of a torus between two closed circles, which lie in tube sections at two tube angles
+/// `phi` (zero on the outer equator, a quarter turn at the top). The area of a zone is
+/// `2 pi r (R (phi2 - phi1) + r (sin phi2 - sin phi1))`. Intermediate tube sections are added as
+/// for a sphere.
+fn torus_zone(
+    a: &EdgeSamples,
+    b: &EdgeSamples,
+    origin: DVec3,
+    x: DVec3,
+    y: DVec3,
+    z: DVec3,
+    (major, minor): (f64, f64),
+) -> Option<(Vec<DVec3>, Vec<[usize; 3]>)> {
+    let n = a.points.len();
+    if n < 3 || b.points.len() < 3 || major <= 0.0 || minor <= 0.0 {
+        return None;
+    }
+    // The tube angle of a point: its height is minor sin(phi) and its distance from the axis is
+    // major + minor cos(phi).
+    let tube = |p: DVec3| {
+        let d = p - origin;
+        let h = d.dot(z);
+        let rho = (d - z * h).length();
+        h.atan2(rho - major)
+    };
+    let (pa, pb) = (tube(a.points[0]), tube(b.points[0]));
+    let d = a.points[0] - origin;
+    let start = d.dot(y).atan2(d.dot(x));
+    let segments = (((pb - pa).abs() / ARC_STEP).ceil() as usize).max(1);
+
+    let mut points = Vec::with_capacity((segments + 1) * n);
+    for k in 0..=segments {
+        let phi = pa + (pb - pa) * k as f64 / segments as f64;
+        let rho = major + minor * phi.cos();
+        let h = minor * phi.sin();
+        for j in 0..n {
+            let t = start + TAU * j as f64 / n as f64;
+            points.push(origin + (x * t.cos() + y * t.sin()) * rho + z * h);
+        }
+    }
+    Some((points, zone_strip(segments, n)))
+}
+
+/// A zone of a sphere between two closed circles. A strip between the two rings alone is a cone,
+/// which is several per cent smaller than the curved zone, so intermediate latitude rings are
+/// added: about one per `ARC_STEP` of polar angle. Each ring has as many points as the first circle.
+fn sphere_zone(
+    a: &EdgeSamples,
+    b: &EdgeSamples,
+    origin: DVec3,
+    x: DVec3,
+    y: DVec3,
+    z: DVec3,
+    radius: f64,
+) -> Option<(Vec<DVec3>, Vec<[usize; 3]>)> {
+    let n = a.points.len();
+    if n < 3 || b.points.len() < 3 || radius <= 0.0 {
+        return None;
+    }
+    let height = |p: DVec3| (p - origin).dot(z);
+    let (za, zb) = (height(a.points[0]), height(b.points[0]));
+    let d = a.points[0] - origin;
+    let start = d.dot(y).atan2(d.dot(x));
+    let segments = (((zb - za).abs() / (radius * ARC_STEP)).ceil() as usize).max(1);
+
+    let mut points = Vec::with_capacity((segments + 1) * n);
+    for k in 0..=segments {
+        let zk = za + (zb - za) * k as f64 / segments as f64;
+        let rk = (radius * radius - zk * zk).max(0.0).sqrt();
+        for j in 0..n {
+            let t = start + TAU * j as f64 / n as f64;
+            points.push(origin + (x * t.cos() + y * t.sin()) * rk + z * zk);
+        }
+    }
+    Some((points, zone_strip(segments, n)))
+}
+
+/// The single point of the loop on the axis, when the loop is one closed ring plus edges that meet
+/// at that point. That point is an apex of a cone, or a pole of a sphere. Returns `None` for any
+/// other loop.
+fn axis_point(edges: &[EdgeSamples], ring: &EdgeSamples, origin: DVec3, z: DVec3) -> Option<DVec3> {
+    if ring.points.len() < 3 {
+        return None;
+    }
+    let mut axis: Option<DVec3> = None;
+    for p in edges.iter().flat_map(|e| e.points.iter()) {
+        let d = *p - origin;
+        if (d - z * d.dot(z)).length() < SAME {
+            // On the axis: it must be the same single point wherever it appears.
+            match axis {
+                None => axis = Some(*p),
+                Some(a) if (a - *p).length() < SAME => {}
+                Some(_) => return None,
+            }
+        } else if !ring.points.iter().any(|r| (*r - *p).length() < SAME) {
+            // Any other point must be on the ring.
+            return None;
+        }
+    }
+    axis
+}
+
+/// A cone that ends at its apex: one closed ring, and the other edges of the loop meet at a single
+/// point on the axis. The face is a fan of triangles from the apex over the ring. Returns `None`
+/// when the loop has any other shape.
+fn apex_fan(
+    edges: &[EdgeSamples],
+    ring: &EdgeSamples,
+    origin: DVec3,
+    z: DVec3,
+) -> Option<(Vec<DVec3>, Vec<[usize; 3]>)> {
+    let apex = axis_point(edges, ring, origin, z)?;
+    let n = ring.points.len();
+    let mut points = vec![apex];
+    points.extend_from_slice(&ring.points);
+    let tris = (0..n).map(|k| [0, 1 + k, 1 + (k + 1) % n]).collect();
+    Some((points, tris))
+}
+
+/// A sphere cap: one closed ring, and the other edges of the loop meet at a pole on the axis. The
+/// cap is the zone from the ring down to the pole, so it is a sphere zone whose second ring has
+/// collapsed to the pole. The triangles that touch the pole twice are dropped.
+fn sphere_cap(
+    edges: &[EdgeSamples],
+    ring: &EdgeSamples,
+    origin: DVec3,
+    x: DVec3,
+    y: DVec3,
+    z: DVec3,
+    radius: f64,
+) -> Option<(Vec<DVec3>, Vec<[usize; 3]>)> {
+    let pole = axis_point(edges, ring, origin, z)?;
+    let collapsed = EdgeSamples {
+        points: vec![pole; ring.points.len()],
+        circle: true,
+        closed: true,
+    };
+    let (points, tris) = sphere_zone(ring, &collapsed, origin, x, y, z, radius)?;
+    let distinct = |a: usize, b: usize| (points[a] - points[b]).length() > SAME;
+    let tris = tris
+        .into_iter()
+        .filter(|&[a, b, c]| distinct(a, b) && distinct(b, c) && distinct(a, c))
+        .collect();
+    Some((points, tris))
 }
 
 /// The cylinder's (angle, height) for each point, with the angle unwrapped along the list.
@@ -502,18 +853,18 @@ fn newell_normal(points: &[DVec3]) -> DVec3 {
     n
 }
 
-fn ref_of(p: &Param) -> Option<u32> {
+pub(crate) fn ref_of(p: &Param) -> Option<u32> {
     match p {
         Param::Ref(r) => Some(*r),
         _ => None,
     }
 }
 
-fn ref_arg(args: &[Param], i: usize) -> Option<u32> {
+pub(crate) fn ref_arg(args: &[Param], i: usize) -> Option<u32> {
     ref_of(args.get(i)?)
 }
 
-fn is_true(p: Option<&Param>) -> bool {
+pub(crate) fn is_true(p: Option<&Param>) -> bool {
     matches!(p, Some(Param::Enum(n)) if n == "T")
 }
 
@@ -568,6 +919,31 @@ mod tests {
             DVec3::new(0.0, 2.0, 0.0),
         ];
         assert!((newell_normal(&square) - DVec3::new(0.0, 0.0, 8.0)).length() < 1e-9);
+    }
+
+    #[test]
+    fn a_hole_is_bridged_out_of_the_outline() {
+        // A 10 mm square with a 4 mm square hole, given clockwise and then counter-clockwise.
+        let outer = [
+            DVec3::new(0.0, 0.0, 0.0),
+            DVec3::new(10.0, 0.0, 0.0),
+            DVec3::new(10.0, 10.0, 0.0),
+            DVec3::new(0.0, 10.0, 0.0),
+        ];
+        let clockwise = vec![
+            DVec3::new(3.0, 3.0, 0.0),
+            DVec3::new(3.0, 7.0, 0.0),
+            DVec3::new(7.0, 7.0, 0.0),
+            DVec3::new(7.0, 3.0, 0.0),
+        ];
+        let mut counter_clockwise = clockwise.clone();
+        counter_clockwise.reverse();
+        for hole in [clockwise, counter_clockwise] {
+            let points = bridge_holes(&outer, vec![hole], DVec3::Z).unwrap();
+            let tris = EarClipTessellator.triangulate(&points, DVec3::Z).unwrap();
+            let poly: Vec<DVec2> = points.iter().map(|p| DVec2::new(p.x, p.y)).collect();
+            assert!((area2(&poly, &tris) / 2.0 - 84.0).abs() < 1e-9);
+        }
     }
 
     #[test]

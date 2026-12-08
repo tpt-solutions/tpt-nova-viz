@@ -41,6 +41,6 @@ pub fn gpu_for_test(test: &str) -> Option<GpuRenderer> {
 
 pub use gpu::{
     CacheStats, ChunkKey, GlyphAtlas, GpuRenderer, RenderTarget, Scene, SceneLine, ScenePoint,
-    SceneTriangle, ScreenGlyph, Shading, TARGET_FORMAT,
+    SceneTriangle, ScreenGlyph, ScreenTriangle, Shading, TARGET_FORMAT,
 };
 pub use raycast::{GpuVolume, RayView, RaycastParams};

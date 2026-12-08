@@ -7,9 +7,11 @@ use crate::components::{Annotation, AnnotationKind};
 use crate::label::{advance_px, line_height_px, LabelFont, ANCHOR_GAP_PX};
 use crate::ops::AnnotationState;
 use crate::render::annotation_segments;
+use crate::render_driver::{AnnotationRenderDriver, TextPath};
+use crate::vector::vector_text;
 use tpt_nova_ecs::World;
 use tpt_nova_viz_core::{Color, DVec3, RgbaImage, ViewParams, VizResult};
-use tpt_nova_viz_render::{GlyphAtlas, GpuRenderer, Scene, SceneLine, ScreenGlyph};
+use tpt_nova_viz_render::{GlyphAtlas, GpuRenderer, Scene, SceneLine, ScreenGlyph, ScreenTriangle};
 
 /// Scene lines for the visible annotations, in each one's style colour (with its opacity). `up`
 /// orients arrow heads. Lines are one pixel wide on the GPU, so the style's `line_width` is not
@@ -65,6 +67,59 @@ pub fn text_glyphs(
     Ok(())
 }
 
+/// Screen triangles that draw `text` as vector outlines, placed as [`text_glyphs`] places glyphs.
+/// Each triangle is in `color`, and text with no ink adds nothing.
+pub fn text_triangles(
+    font: &LabelFont,
+    text: &str,
+    px: f32,
+    anchor: DVec3,
+    color: [u8; 4],
+    out: &mut Vec<ScreenTriangle>,
+) -> VizResult<()> {
+    let line = vector_text(font, text, px)?;
+    let height = line_height_px(font, px)? as f32;
+    // The same placement as `text_glyphs`: centred on the line's width, above the anchor.
+    let half = line.width as f32 / 2.0;
+    let top = -(ANCHOR_GAP_PX as f32 + height);
+    for t in &line.triangles {
+        let corner = |i: usize| {
+            let p = line.points[t[i]];
+            [p.x as f32 - half, p.y as f32 + top]
+        };
+        out.push(ScreenTriangle {
+            anchor,
+            corners: [corner(0), corner(1), corner(2)],
+            color,
+        });
+    }
+    Ok(())
+}
+
+/// Screen triangles for the visible text annotations, drawn as vector outlines. The vector
+/// counterpart of [`annotation_text_glyphs`]; it needs no atlas.
+pub fn annotation_text_triangles<'a>(
+    annotations: impl IntoIterator<Item = &'a Annotation>,
+    font: &LabelFont,
+) -> VizResult<Vec<ScreenTriangle>> {
+    let mut out = Vec::new();
+    for a in annotations.into_iter().filter(|a| a.visible) {
+        if !matches!(a.kind, AnnotationKind::Text { .. }) || a.text.is_empty() {
+            continue;
+        }
+        let color = rgba8(a.style.color, a.style.opacity);
+        text_triangles(
+            font,
+            &a.text,
+            a.style.font_size,
+            a.position,
+            color,
+            &mut out,
+        )?;
+    }
+    Ok(out)
+}
+
 /// Screen glyphs for the visible text annotations: each one's text, drawn at its position in its
 /// style colour (with its opacity) and `font_size` pixels per em. Text is drawn screen-aligned,
 /// whatever its `billboard` flag.
@@ -112,16 +167,7 @@ pub fn annotation_render_system(
     height: u32,
     up: DVec3,
 ) -> VizResult<RgbaImage> {
-    let state = world.resource::<AnnotationState>();
-    let shown: Vec<&Annotation> = world
-        .query_1::<Annotation>()
-        .into_iter()
-        .map(|(_, a)| a)
-        .filter(|a| match state {
-            Some(s) => s.visible.contains(&a.id),
-            None => a.visible,
-        })
-        .collect();
+    let shown = visible_annotations(world);
 
     scene
         .lines
@@ -132,6 +178,69 @@ pub fn annotation_render_system(
         scene.glyph_atlas = Some(render_glyph_atlas(atlas));
     }
     renderer.render(&scene, view, width, height)
+}
+
+/// Draws the visible annotations through `driver`: its [`TextPath`] decides whether the text comes
+/// from `atlas` (the usual case, with the atlas made by `driver.new_atlas`) or as vector outlines.
+#[allow(clippy::too_many_arguments)]
+pub fn annotation_render_with_driver(
+    world: &World,
+    renderer: &mut GpuRenderer,
+    scene: Scene,
+    driver: &dyn AnnotationRenderDriver,
+    atlas: &mut TextAtlas,
+    font: &LabelFont,
+    view: &ViewParams,
+    width: u32,
+    height: u32,
+    up: DVec3,
+) -> VizResult<RgbaImage> {
+    match driver.text_path() {
+        TextPath::Atlas => {
+            annotation_render_system(world, renderer, scene, atlas, font, view, width, height, up)
+        }
+        TextPath::Vector => {
+            annotation_render_vector_system(world, renderer, scene, font, view, width, height, up)
+        }
+    }
+}
+
+/// As [`annotation_render_system`], but the text is drawn as vector outlines
+/// ([`annotation_text_triangles`]), so it needs no glyph atlas and stays sharp at any size.
+#[allow(clippy::too_many_arguments)]
+pub fn annotation_render_vector_system(
+    world: &World,
+    renderer: &mut GpuRenderer,
+    mut scene: Scene,
+    font: &LabelFont,
+    view: &ViewParams,
+    width: u32,
+    height: u32,
+    up: DVec3,
+) -> VizResult<RgbaImage> {
+    let shown = visible_annotations(world);
+    scene
+        .lines
+        .extend(annotation_scene_lines(shown.iter().copied(), up));
+    scene
+        .screen_triangles
+        .extend(annotation_text_triangles(shown.iter().copied(), font)?);
+    renderer.render(&scene, view, width, height)
+}
+
+/// The annotations the frame shows: those in the [`AnnotationState`] visible set when it exists,
+/// and otherwise those whose own `visible` flag is set.
+fn visible_annotations(world: &World) -> Vec<&Annotation> {
+    let state = world.resource::<AnnotationState>();
+    world
+        .query_1::<Annotation>()
+        .into_iter()
+        .map(|(_, a)| a)
+        .filter(|a| match state {
+            Some(s) => s.visible.contains(&a.id),
+            None => a.visible,
+        })
+        .collect()
 }
 
 /// The atlas as the render crate's coverage image. Set it as `Scene::glyph_atlas` along with the

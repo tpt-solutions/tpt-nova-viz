@@ -139,3 +139,123 @@ fn distance_field_text_is_drawn_from_its_atlas() {
     .unwrap();
     assert!(yellow_pixels(&img) > 0, "distance-field text drew nothing");
 }
+
+#[test]
+fn vector_text_is_drawn_where_the_atlas_text_is_drawn() {
+    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("annotation vector text test")
+    else {
+        return;
+    };
+    let mut world = World::new();
+    let entity = world.spawn();
+    let mut text = annotation(1, true);
+    text.kind = AnnotationKind::Text { billboard: false };
+    text.position = DVec3::ZERO;
+    text.text = "Test".into();
+    world.add_component(entity, text);
+    let font = LabelFont::bundled().unwrap();
+    let scene = || Scene {
+        background: BLACK,
+        ..Default::default()
+    };
+
+    let mut atlas = TextAtlas::new(256, 256);
+    let from_atlas = annotation_render_system(
+        &world,
+        &mut renderer,
+        scene(),
+        &mut atlas,
+        &font,
+        &front_view(),
+        128,
+        128,
+        DVec3::Y,
+    )
+    .unwrap();
+    let from_vector = tpt_nova_viz_annotate::annotation_render_vector_system(
+        &world,
+        &mut renderer,
+        scene(),
+        &font,
+        &front_view(),
+        128,
+        128,
+        DVec3::Y,
+    )
+    .unwrap();
+
+    // Coverage area: each pixel's red channel over the 255 of the yellow ink, so antialiased
+    // edges count for their share.
+    let area = |img: &RgbaImage| {
+        (0..img.height)
+            .flat_map(|y| (0..img.width).map(move |x| (x, y)))
+            .map(|(x, y)| f64::from(img.get(x, y)[0]) / 255.0)
+            .sum::<f64>()
+    };
+    let (a, v) = (area(&from_atlas), area(&from_vector));
+    assert!(v > 0.0, "vector text drew nothing");
+    // Both paths cover the same ink, so the areas agree up to edge sampling.
+    assert!(
+        (v - a).abs() / a <= 0.25,
+        "atlas {a:.1} vs vector {v:.1} pixels of ink"
+    );
+}
+
+#[test]
+fn the_driver_chooses_vector_or_atlas_text() {
+    use tpt_nova_viz_annotate::{
+        annotation_render_with_driver, CoverageGlyphDriver, VectorGlyphDriver,
+    };
+    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("annotation driver text test")
+    else {
+        return;
+    };
+    let mut world = World::new();
+    let entity = world.spawn();
+    let mut text = annotation(1, true);
+    text.kind = AnnotationKind::Text { billboard: false };
+    text.position = DVec3::ZERO;
+    text.text = "Test".into();
+    world.add_component(entity, text);
+    let font = LabelFont::bundled().unwrap();
+    let scene = || Scene {
+        background: BLACK,
+        ..Default::default()
+    };
+    let draw = |renderer: &mut tpt_nova_viz_render::GpuRenderer,
+                driver: &dyn AnnotationRenderDriver| {
+        let mut atlas = driver.new_atlas(256, 256);
+        annotation_render_with_driver(
+            &world,
+            renderer,
+            scene(),
+            driver,
+            &mut atlas,
+            &font,
+            &front_view(),
+            128,
+            128,
+            DVec3::Y,
+        )
+        .unwrap()
+    };
+    let vector = draw(&mut renderer, &VectorGlyphDriver);
+    let atlas = draw(&mut renderer, &CoverageGlyphDriver);
+    let direct = tpt_nova_viz_annotate::annotation_render_vector_system(
+        &world,
+        &mut renderer,
+        scene(),
+        &font,
+        &front_view(),
+        128,
+        128,
+        DVec3::Y,
+    )
+    .unwrap();
+    // The vector driver draws exactly what the vector system draws.
+    assert_eq!(vector.pixels, direct.pixels);
+    assert!(
+        vector.pixels != atlas.pixels,
+        "both drivers drew the same image"
+    );
+}

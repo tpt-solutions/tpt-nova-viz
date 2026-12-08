@@ -57,6 +57,8 @@ pub struct Scene {
     pub glyphs: Vec<ScreenGlyph>,
     /// The atlas the glyphs read. It is uploaded each frame it is used.
     pub glyph_atlas: Option<GlyphAtlas>,
+    /// Screen-space triangles, such as vector text. Drawn after the geometry and before the glyphs.
+    pub screen_triangles: Vec<ScreenTriangle>,
 }
 
 /// Coverage for text glyphs: one byte per texel, row by row. A glyph reads the texels of its
@@ -84,6 +86,16 @@ pub struct ScreenGlyph {
     pub size: [f32; 2],
     /// Top-left texel of the glyph's bitmap in the atlas.
     pub atlas_origin: [f32; 2],
+    pub color: [u8; 4],
+}
+
+/// One triangle drawn screen-aligned over a world point, such as a piece of vector text. Its corners
+/// are pixel offsets from the projected anchor (y down), so the triangle keeps its size on screen.
+/// Like a glyph, it is depth-tested and does not write depth.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ScreenTriangle {
+    pub anchor: DVec3,
+    pub corners: [[f32; 2]; 3],
     pub color: [u8; 4],
 }
 
@@ -308,6 +320,7 @@ pub struct GpuRenderer {
     glyph_layout: wgpu::BindGroupLayout,
     glyph_pipeline: wgpu::RenderPipeline,
     glyph_sdf_pipeline: wgpu::RenderPipeline,
+    flat_pipeline: wgpu::RenderPipeline,
     pub(crate) volume: crate::raycast::VolumePipeline,
     target: Option<Target>,
     cache: PointCache,
@@ -430,44 +443,54 @@ impl GpuRenderer {
                 immediate_size: 0,
             });
         // One pipeline per fragment entry point: coverage glyphs and distance-field glyphs.
-        let make_glyph_pipeline = |label: &str, fragment_entry: &str| {
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&glyph_pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some("vs_glyph"),
-                    buffers: &[Some(GlyphVertex::layout())],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fragment_entry),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: TARGET_FORMAT,
-                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                    compilation_options: wgpu::PipelineCompilationOptions::default(),
-                }),
-                primitive: wgpu::PrimitiveState {
-                    topology: wgpu::PrimitiveTopology::TriangleList,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: DEPTH_FORMAT,
-                    depth_write_enabled: Some(false),
-                    depth_compare: Some(wgpu::CompareFunction::Less),
-                    stencil: wgpu::StencilState::default(),
-                    bias: wgpu::DepthBiasState::default(),
-                }),
-                multisample: wgpu::MultisampleState::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let glyph_pipeline = make_glyph_pipeline("render-glyphs", "fs_glyph");
-        let glyph_sdf_pipeline = make_glyph_pipeline("render-glyphs-sdf", "fs_glyph_sdf");
+        let make_glyph_pipeline =
+            |label: &str, layout: &wgpu::PipelineLayout, fragment_entry: &str| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some("vs_glyph"),
+                        buffers: &[Some(GlyphVertex::layout())],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(fragment_entry),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: TARGET_FORMAT,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                        compilation_options: wgpu::PipelineCompilationOptions::default(),
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: DEPTH_FORMAT,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(wgpu::CompareFunction::Less),
+                        stencil: wgpu::StencilState::default(),
+                        bias: wgpu::DepthBiasState::default(),
+                    }),
+                    multisample: wgpu::MultisampleState::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+        let glyph_pipeline =
+            make_glyph_pipeline("render-glyphs", &glyph_pipeline_layout, "fs_glyph");
+        let glyph_sdf_pipeline =
+            make_glyph_pipeline("render-glyphs-sdf", &glyph_pipeline_layout, "fs_glyph_sdf");
+        // Screen triangles read no texture, so they need only the uniforms.
+        let flat_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("render-flat-layout"),
+            bind_group_layouts: &[Some(&uniform_layout)],
+            immediate_size: 0,
+        });
+        let flat_pipeline = make_glyph_pipeline("render-screen-triangles", &flat_layout, "fs_flat");
 
         let volume = crate::raycast::VolumePipeline::new(&device);
         GpuRenderer {
@@ -482,6 +505,7 @@ impl GpuRenderer {
             glyph_layout,
             glyph_pipeline,
             glyph_sdf_pipeline,
+            flat_pipeline,
             volume,
             target: None,
             cache: PointCache::new(DEFAULT_POINT_BUDGET_BYTES),
@@ -752,6 +776,44 @@ impl GpuRenderer {
         Some((bufs, bind, atlas.distance_field))
     }
 
+    /// Uploads the scene's screen-space triangles for this frame, as glyph vertices with no
+    /// texel. Triangles whose anchor is at or behind the eye are left out.
+    fn upload_screen_triangles(
+        &self,
+        scene: &Scene,
+        view: &ViewParams,
+    ) -> Option<Vec<(wgpu::Buffer, u32)>> {
+        if scene.screen_triangles.is_empty() {
+            return None;
+        }
+        let mut verts = Vec::with_capacity(scene.screen_triangles.len() * 3);
+        for t in &scene.screen_triangles {
+            if (view.view_proj * t.anchor.extend(1.0)).w <= 1e-12 {
+                continue;
+            }
+            let position = (t.anchor - view.eye).as_vec3().to_array();
+            let color = unit_color(t.color);
+            for corner in t.corners {
+                verts.push(GlyphVertex {
+                    position,
+                    offset: corner,
+                    texel: [0.0; 2],
+                    color,
+                });
+            }
+        }
+        if verts.is_empty() {
+            return None;
+        }
+        Some(upload_pieces(
+            &self.device,
+            "render-screen-triangles-verts",
+            &verts,
+            self.device.limits().max_buffer_size,
+            VERTEX_GRANULE,
+        ))
+    }
+
     fn record_frame(
         &mut self,
         encoder: &mut wgpu::CommandEncoder,
@@ -894,6 +956,7 @@ impl GpuRenderer {
         }
 
         let glyph_draw = self.upload_glyphs(scene, view);
+        let flat_draw = self.upload_screen_triangles(scene, view);
         {
             let bg = scene.background.map(|v| f64::from(v) / 255.0);
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -954,6 +1017,14 @@ impl GpuRenderer {
                 for (buf, count) in &chunk.sprites {
                     pass.set_vertex_buffer(0, buf.slice(..));
                     pass.draw(0..SPRITE_VERTICES, 0..*count);
+                }
+            }
+            if let Some(pieces) = &flat_draw {
+                pass.set_pipeline(&self.flat_pipeline);
+                pass.set_bind_group(0, &scene_bind, &[]);
+                for (buf, count) in pieces {
+                    pass.set_vertex_buffer(0, buf.slice(..));
+                    pass.draw(0..*count, 0..1);
                 }
             }
             if let Some((bufs, bind, distance_field)) = &glyph_draw {

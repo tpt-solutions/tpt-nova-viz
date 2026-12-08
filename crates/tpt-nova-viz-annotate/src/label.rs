@@ -93,19 +93,26 @@ pub struct Label {
     pub coverage: Vec<u8>,
 }
 
-/// Rasterises `text` at `px` pixels per em, with glyphs laid out left to right on one baseline.
-/// Kerning is not applied. Empty text gives an empty label.
-pub fn rasterize(font: &LabelFont, text: &str, px: f32) -> VizResult<Label> {
+/// The outline of a line of text, in pixels with y down, before rasterising.
+pub(crate) struct Outline {
+    pub(crate) cmds: Vec<Command>,
+    pub(crate) width: u32,
+    pub(crate) height: u32,
+}
+
+/// Lays out `text` at `px` pixels per em as path commands, one run of glyphs left to right on one
+/// baseline. Empty text gives an empty outline.
+pub(crate) fn outline_text(font: &LabelFont, text: &str, px: f32) -> VizResult<Outline> {
     if !(px.is_finite() && px > 0.0) {
         return Err(VizError::InvalidArgument(
             "label size must be positive".into(),
         ));
     }
     if text.is_empty() {
-        return Ok(Label {
+        return Ok(Outline {
+            cmds: Vec::new(),
             width: 0,
             height: 0,
-            coverage: Vec::new(),
         });
     }
     let f = font.font();
@@ -136,10 +143,21 @@ pub fn rasterize(font: &LabelFont, text: &str, px: f32) -> VizResult<Label> {
         }
         cursor += advances.advance_width(gid).unwrap_or(0.0);
     }
-    let width = cursor.ceil().max(0.0) as u32;
+    Ok(Outline {
+        cmds: pen.cmds,
+        width: cursor.ceil().max(0.0) as u32,
+        height,
+    })
+}
+
+/// Rasterises `text` at `px` pixels per em, with glyphs laid out left to right on one baseline.
+/// Kerning is not applied. Empty text gives an empty label.
+pub fn rasterize(font: &LabelFont, text: &str, px: f32) -> VizResult<Label> {
+    let outline = outline_text(font, text, px)?;
+    let (width, height) = (outline.width, outline.height);
     let mut coverage = vec![0u8; (width * height) as usize];
-    if !pen.cmds.is_empty() && width > 0 && height > 0 {
-        let (buf, _) = Mask::new(&pen.cmds[..]).size(width, height).render();
+    if !outline.cmds.is_empty() && width > 0 && height > 0 {
+        let (buf, _) = Mask::new(&outline.cmds[..]).size(width, height).render();
         if buf.len() != coverage.len() {
             return Err(VizError::Format(
                 "rasteriser returned an unexpected size".into(),

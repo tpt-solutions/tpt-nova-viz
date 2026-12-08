@@ -628,3 +628,47 @@ fn distance_field_glyph_outside_the_edge_is_not_drawn() {
     // Texel value 26 is 0.1 of the way to the edge from outside: nothing is drawn.
     assert_eq!(centre_red(&mut r, filled_atlas(26, true)), 0);
 }
+
+#[test]
+fn screen_triangle_is_drawn_at_its_anchor_offset() {
+    let Some(mut r) = renderer() else { return };
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let red = [255, 0, 0, 255];
+    let mut s = scene(BG);
+    // A right triangle with its right angle at the anchor's top-left, in pixels from the anchor.
+    s.screen_triangles
+        .push(tpt_nova_viz_render::ScreenTriangle {
+            anchor: DVec3::ZERO,
+            corners: [[-6.0, -6.0], [6.0, -6.0], [-6.0, 6.0]],
+            color: red,
+        });
+    let img = r.render(&s, &cam, 32, 32).unwrap();
+    // Offset (-3, -3) from the anchor at pixel (16, 16) is inside the triangle, and offset (4, 4)
+    // is past its hypotenuse.
+    assert_eq!(img.get(13, 13), red);
+    assert_eq!(img.get(20, 20), BG);
+    let red_pixels = img
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|p| **p == red)
+        .count();
+    // The triangle covers half of a 12 by 12 square.
+    assert!((60..=84).contains(&red_pixels), "{red_pixels}");
+}
+
+#[test]
+fn screen_triangle_behind_the_eye_is_not_drawn() {
+    let Some(mut r) = renderer() else { return };
+    let cam = camera(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO);
+    let mut s = scene(BG);
+    s.screen_triangles
+        .push(tpt_nova_viz_render::ScreenTriangle {
+            anchor: DVec3::new(0.0, 0.0, 10.0),
+            corners: [[-6.0, -6.0], [6.0, -6.0], [-6.0, 6.0]],
+            color: [255, 0, 0, 255],
+        });
+    let img = r.render(&s, &cam, 32, 32).unwrap();
+    assert!(count_not(&img, BG).is_empty());
+}

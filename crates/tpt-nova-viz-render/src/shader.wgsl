@@ -162,6 +162,12 @@ fn vs_glyph(v: GlyphIn) -> GlyphOut {
     return o;
 }
 
+// Screen-space triangles (vector text): the vertex colour, with no texture.
+@fragment
+fn fs_flat(i: GlyphOut) -> @location(0) vec4<f32> {
+    return i.color;
+}
+
 @fragment
 fn fs_glyph(i: GlyphOut) -> @location(0) vec4<f32> {
     let coverage = textureLoad(glyph_atlas, vec2<i32>(floor(i.texel)), 0).r;

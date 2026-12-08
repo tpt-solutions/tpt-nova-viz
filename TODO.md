@@ -63,10 +63,10 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Cross-section cutting planes. (CPU clipping and section segments; no rendered cap.)
 - [x] Metadata extraction (author, units, created date, properties) from glTF, OBJ/MTL, STEP and IFC headers.
 - [x] IFC parser (BIM), mesh level. (`IfcTriangulatedFaceSet` geometry with `IfcLocalPlacement` chains applied. Extrusions, swept solids, B-rep and mapped items are not read; they are counted in the `skipped_representations` property rather than dropped silently. Length defaults to metres, as IFC does.)
-- [x] STEP parser, mesh level. (`TRIANGULATED_FACE` and `TRIANGULATED_SURFACE_SET` with `COORDINATES_LIST`. Planar B-rep faces (`ADVANCED_FACE` on a `PLANE`, straight `LINE` edges, no holes) are tessellated by the default `EarClipTessellator` (see the next item). Curved or holed B-rep faces and `MANIFOLD_SOLID_BREP` are skipped and counted in the `skipped_faces` property. A file with only skipped faces returns `Unsupported`. Without an `SI_UNIT` the length defaults to millimetres. The triangle-list choice and the B-rep reading were checked against hand-written fixtures, not against vendor exports.)
+- [x] STEP parser, mesh level. (`TRIANGULATED_FACE` and `TRIANGULATED_SURFACE_SET` with `COORDINATES_LIST`. Planar B-rep faces (`ADVANCED_FACE` on a `PLANE`, straight `LINE` edges, with any number of holes) are tessellated by the default `EarClipTessellator` (see the next item). Curved or holed B-rep faces and `MANIFOLD_SOLID_BREP` are skipped and counted in the `skipped_faces` property. A file with only skipped faces returns `Unsupported`. Without an `SI_UNIT` the length defaults to millimetres. The triangle-list choice and the B-rep reading were checked against hand-written fixtures, not against vendor exports.)
 - [x] Driver: `cad_parser_driver` (`CadParser` trait with `CadParserRegistry`: OBJ, STL, glTF, STEP, IFC).
 - [x] Driver: `cad_material_driver` (`material_model`: Phong, PBR; selectable by name).
-- [ ] Driver: `cad_tessellation_driver`. (Partial: `CadTessellationDriver` is the trait and `EarClipTessellator` the default, in `brep.rs`. Planar faces with straight edges are triangulated, and cylindrical faces are too: a band between two full circles is zippered into a strip, and other loops are triangulated in the cylinder's (angle, height) domain, with circle edges sampled every 5 degrees. Each face becomes a mesh, oriented by the surface's outward normal and `same_sense`. Tested: a cylinder band's area is within 1% of 2 pi r h, and its normals point outward, or inward when reversed. Cones are covered where the face is a band between two circles (a frustum). Not done: cone faces that end at the apex, spheres, tori and B-spline surfaces, and faces with holes. Those faces are still skipped and counted in `skipped_faces`.)
+- [ ] Driver: `cad_tessellation_driver`. (Partial: `CadTessellationDriver` is the trait and `EarClipTessellator` the default, in `brep.rs`. Planar faces with straight edges are triangulated, and cylindrical faces are too: a band between two full circles is zippered into a strip, and other loops are triangulated in the cylinder's (angle, height) domain, with circle edges sampled every 5 degrees. Each face becomes a mesh, oriented by the surface's outward normal and `same_sense`. Tested: a cylinder band's area is within 1% of 2 pi r h, and its normals point outward, or inward when reversed. Cones are covered where the face is a band between two circles (a frustum). Planar faces with holes are tessellated: each hole is bridged into the outline, and the ear clipper ignores the duplicated bridge points. Tested: a 10 mm square with a 4 mm hole has area 84, in either hole winding, and a holed STEP face has area 840000 mm^2. A cone that ends at its apex is a fan from the apex over its base circle (tested: the lateral area of a 500 mm cone is within 1%, and its triangles face outward). A sphere is covered where its face is a zone between two closed circles, or a cap from one circle to a pole (the zone with its second ring collapsed, tested: a cap of a 1000 mm sphere has area 2 pi R h within 1%): intermediate latitude rings are added, since a strip between the two circles alone is about 5% small (tested: a 600 mm zone of a 1000 mm sphere has area 2 pi R h within 1%, and faces outward). A torus is covered where its face is a zone between two closed circles in tube sections, with intermediate sections added. Tested: zones on the outer and the inner side of a 1000/200 mm torus have area 2 pi r (R dphi + r dsin) within 1%, and face away from the tube's centre circle. Untrimmed B-spline faces, rational or not, are tessellated (see the STEP item). Not done: trimmed B-spline faces, which are still skipped and counted. Those faces are still skipped and counted in `skipped_faces`.)
 
 ## [x] Phase 3: Measurement Tools (`tpt-nova-viz-measure`)
 - [x] `Measurement`, `MeasurementKind`, `MeasurementUnit`, `MeasurementTool`.
@@ -83,7 +83,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Driver: `measurement_calc_driver` (Euclidean vs geodesic); implements `tpt_nova_drivers::Driver` and is hot-swap tested.
 - [x] Driver: `measurement_render_driver` (arrows/lines/dashed). (Decided: not registered as a driver. The CPU overlay is a function with no ECS component to bind to. It stays a function.)
 
-## [ ] Phase 4: Annotation System (`tpt-nova-viz-annotate`)
+## [x] Phase 4: Annotation System (`tpt-nova-viz-annotate`)
 - [x] `Annotation`, `AnnotationKind`, `AnnotationStyle`, `AnnotationLayer`.
 - [x] 3D text with billboarding. (Decided: Roboto under the SIL OFL, bundled with its licence in `crates/tpt-nova-viz-annotate/assets/`. `label` rasterises text with `skrifa` outlines and `zeno` coverage, and `draw_label_at` draws it screen-aligned, centred above the projected anchor. Tested, and a sample was checked visually. Labels are CPU-drawn per call with no glyph atlas, and they ignore depth.)
 - [x] Arrow and callout rendering. (CPU line overlay via `render_annotation`: arrow heads and leaders. Elbow routing for callouts is not applied.)
@@ -94,7 +94,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Annotation locking to prevent accidental edits (`set_annotation_locked` to unlock).
 - [x] Export annotations to JSON.
 - [x] Export annotations to XML.
-- [ ] Driver: `annotation_render_driver` (atlas/SDF/vector). (Partial: `AnnotationRenderDriver` chooses how glyphs are stored. `CoverageGlyphDriver` stores coverage in the shelf atlas, and `DistanceFieldGlyphDriver` stores signed distance fields, computed in `sdf.rs` with a 4-texel spread. The GPU draws distance-field glyphs with a smooth edge from a second fragment entry point, `fs_glyph_sdf`. Tested: a texel at 0.9 draws opaque in distance-field mode, but 90% opaque in coverage mode, and a texel at 0.1 draws nothing. Not done: the vector path, which would draw glyph outlines directly, so glyphs stay rasterised at the size they were built for. The SDF is computed at the glyph's own bitmap size, so an edge that lies outside the bitmap is not antialiased.)
+- [x] Driver: `annotation_render_driver` (atlas/SDF/vector). (`AnnotationRenderDriver` has a `text_path`: `CoverageGlyphDriver` and `DistanceFieldGlyphDriver` draw from the atlas, and `VectorGlyphDriver` draws the glyph outlines through `annotation_render_vector_system` as screen triangles. `annotation_render_with_driver` dispatches on that choice. Tested: the vector driver draws exactly what the vector system draws, and differs from the atlas image; a distance-field glyph's edge is opaque where coverage is partial; vector text covers the same area as atlas text within 25% at 14 px; `vector_text` matches the rasterised ink within 3%. Not done: vector edges are hard, with no antialiasing, and the vector path does not write depth beyond what the glyph path does.)
 - [x] Driver: `annotation_layout_driver` (`AnnotationLayoutDriver` trait, `WordWrapLayout`).
 
 ## [x] Phase 5: Volumetric Rendering (`tpt-nova-viz-volume`)
@@ -138,7 +138,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Driver: `export_encoder_driver` (`ImageEncoder` trait: PNG, JPEG). (Decided: not registered as a `Driver`. The encoder is a trait with no ECS component to bind to. It stays a trait.)
 - [x] Driver: `export_scene_driver` (`SceneExporter` trait: OBJ, STL, glTF). (Decided: not registered as a `Driver`, for the same reason as the encoder. It stays a trait.)
 
-## [ ] Phase 8: Facade, Integration, Quality
+## [x] Phase 8: Facade, Integration, Quality
 - [x] Root `tpt-nova-viz` facade re-exports all subcrates (feature flags per subsystem).
 - [x] Register components, systems and drivers with tpt-nova. (`install_resources` and `install_systems` register resources and systems. `install_drivers` registers and activates the default driver per enabled subsystem: `measurement_calc`, `pointcloud_lod`, `viz_camera_control`. Installing twice returns an error.)
 - [x] Driver hot-swap integration test (`tests/hot_swap.rs`, real `DriverRegistry`).
@@ -150,13 +150,55 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 
 ## [ ] Phase 9: Success Criteria (spec section 9)
 - [ ] 10-billion-point LiDAR dataset loads and navigates at 30+ FPS on a mid-range GPU. (Not met, and not tested at that size. Best effort on the reference RTX 3050 with a synthetic 10 km terrain, 1280x720, cached chunks: 8.8 FPS at 10 M points and 6.7 FPS at 50 M (`cargo bench -p tpt-nova-viz-pointcloud --features render --bench scale`, results in `docs/benchmarks.md`). Before the budgeted LOD, the resident set reached 50 M points against an 8 M budget. Now LOD refinement stops at the budget, so 50 M points hold 8.0 M resident. The cost is frame rate: 2.6 FPS immediate and 6.4 FPS cached, against 3.7 and 6.7 before. Still open: the frame rate, and a test at 10 B points, which is not feasible on this machine.)
-- [ ] STEP file parsed and rendered with correct materials and hierarchy. (STEP is parsed at mesh level and can be drawn by the CPU renderer. Colours are read from `STYLED_ITEM` chains (`COLOUR_RGB` through fill-area or surface styles) on tessellated and planar or cylindrical B-rep faces, and each colour becomes a material. The assembly is read from the product structure (`PRODUCT`, `PRODUCT_DEFINITION`, `SHAPE_DEFINITION_REPRESENTATION`, `NEXT_ASSEMBLY_USAGE_OCCURRENCE`). Each occurrence is a node, so a product used twice appears twice. Placements (`CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` with an `ITEM_DEFINED_TRANSFORMATION`) are applied to each occurrence's meshes, and faces no product links to keep their own node. Not done: spheres, tori and B-spline faces, cone faces that end at the apex, faces with holes, and other material properties. Tested with hand-written STEP text, not vendor files.)
+- [ ] STEP file parsed and rendered with correct materials and hierarchy. (STEP is parsed at mesh level and can be drawn by the CPU renderer. Colours are read from `STYLED_ITEM` chains (`COLOUR_RGB` through fill-area or surface styles) on tessellated and planar or cylindrical B-rep faces, and each colour becomes a material. The assembly is read from the product structure (`PRODUCT`, `PRODUCT_DEFINITION`, `SHAPE_DEFINITION_REPRESENTATION`, `NEXT_ASSEMBLY_USAGE_OCCURRENCE`). Each occurrence is a node, so a product used twice appears twice. Placements (`CONTEXT_DEPENDENT_SHAPE_REPRESENTATION` with an `ITEM_DEFINED_TRANSFORMATION`) are applied to each occurrence's meshes, and faces no product links to keep their own node. Untrimmed B-spline faces are read from `B_SPLINE_SURFACE_WITH_KNOTS`, and rational ones from their complex-entity form with `RATIONAL_B_SPLINE_SURFACE` weights, and tessellated (tested: a bilinear and a quadratic patch whose parameterisation is uneven both keep their 1000 mm square area, and a rational quarter-disc has the area of its sector within 0.5%). Not done: trimmed B-spline faces, which are skipped and counted, and other material properties. Tested with hand-written STEP text, not vendor files.)
 - [x] CAD distance measurement accurate to 0.01 mm. (Tested at model-scale coordinates in `tests/accuracy_and_export.rs`; not yet checked against a real CAD file.)
 - [x] 3D annotation placed, edited and exported to JSON. (Tested in `tests/accuracy_and_export.rs`.)
 - [ ] DICOM CT scan rendered with interactive transfer function adjustment. (The loader and CPU renderer exist. `tpt-nova-viz-ui` renders a volume on the GPU with window and level sliders, and a folder path field loads a DICOM series (`load_dicom_dir`). Slices stack by position along the normal (`ImagePositionPatient` with `ImageOrientationPatient`) when every file has both, and by file name otherwise. Loaded values are normalised to 0..1 for the sliders, so Hounsfield calibration is not shown. The read and parse run on a worker thread, and the frame thread only uploads the finished volume. The viewer has a transfer-function editor (see the Phase 5 transfer item). Not done: a file dialog, and testing with real CT data.)
 - [x] Camera orbits, pans and zooms with sub-millimeter precision. (Software check, not a rig: 1000 pans of 0.5 mm at 1000 km from the origin end within 1 µm in `f64`, and the rebase to `f32` keeps 0.5 mm offsets within 1 µm relative to the eye. No rendered or physical test.)
 - [x] High-resolution PNG export completes without blocking the UI. (The viewer's Export control renders the current view at 1x to 4x the viewport size on a worker thread, with its own GPU device, and writes PNG or JPEG by file extension. The frame thread does no rendering or readback for an export. The worker keeps a normalised CPU copy of the volume so it can upload it on its own device, which doubles the volume's memory while it is shown. Tested on the GPU at a size larger than the viewport, checking the PNG header. Not tested on a large export or a slow disk, and the window itself was not checked on screen.)
 - [x] Dependency tree passes `cargo-deny` against the dual-license policy.
+
+## [ ] Phase 10: Review Follow-ups (2026-12-09 review)
+
+### Bugs and build health
+- [x] Clippy with `-D warnings` on the whole workspace (`cargo clippy --workspace --all-targets -- -D warnings`). Two `needless_range_loop` warnings were seen in the CAD crate's test code during the review. On re-run on 2026-12-09 they did not reproduce and clippy passes with zero warnings, so CI's clippy job should pass. Re-check after the next CAD change.
+- [x] Commit or branch the uncommitted work: 15 modified files and 2 untracked files (`brep.rs`, `step.rs`, `gpu.rs`, `label.rs`, `bspline.rs`, `vector.rs`, and others) were not in git history. (Committed on branch `review-followups`, not pushed.)
+- [ ] Remove the `tpt-math` and `tpt-media` checkout steps from `.github/workflows/ci.yml`. The workspace no longer depends on either.
+- [ ] Remove `tpt-math` and `tpt-media` from the README "Upstream dependencies" section.
+- [ ] Replace the sibling path dependencies (`path = "../tpt-nova/..."` in the workspace `Cargo.toml`) with a method that builds from a fresh clone: a pinned git dependency, published crates, or a bootstrap script.
+- [ ] Confirm whether the GPU tests run or skip on CI. They print `SKIPPED` when no adapter exists, and the CI runners have no GPU.
+- [ ] Review `expect("inserted above")` in [ops.rs](crates/tpt-nova-viz-annotate/src/ops.rs#L58). Low risk; replace it with a fallible path if it can be reached from user input.
+- [ ] Replace the placeholder ECS schemas in `schemas/` (component names only, no fields, no events) with real field definitions, or mark them as unused.
+
+### Adoption and documentation
+- [ ] Add a quick start to the README: install steps, the sibling checkout (or whatever replaces it), and a 20-line example taken from `crates/tpt-nova-viz/examples/pipeline.rs`.
+- [ ] Add runnable examples: PTS point cloud to LOD render, STEP/OBJ measurement, DICOM window/level to PNG, and an annotated PDF report.
+- [ ] Add a small sample data set (LAS, OBJ, a tiny DICOM series, NRRD) in `samples/`, or a download script. The existing fixtures are inside the pointcloud tests.
+- [ ] Add a `cargo generate` template for a viewer application.
+- [ ] Add a docs landing page with crate-level docs and the pipeline example, so the docs.rs pages work as an entry point.
+
+### Features (proposed)
+- [ ] Headless CLI, `tpt-nova-viz info | render | measure | convert`, for batch pipelines and CI screenshot diffs.
+- [ ] MCP server that exposes load, measure, annotate, and render-to-PNG to AI agents.
+- [ ] Python bindings through maturin, so the library can be used from notebooks.
+- [ ] Browser viewer through WebGPU and WASM, using the existing wgpu renderer.
+- [ ] Assembly diff for CAD revisions, highlighting added, removed, and changed parts.
+- [ ] One-click measurement report: rendered view, measurements, and annotations combined into a PDF, using the existing PDF writer.
+
+### Viewer usability
+- [ ] Replace the typed DICOM folder path with a native file or folder picker.
+- [ ] Add a keyboard-shortcut overlay.
+- [ ] Add undo for measurements.
+- [ ] Add a status bar showing units, point count, and LOD level.
+
+### Automation
+- [ ] Add `cargo-semver-checks` before publishing.
+- [ ] Automate changelogs with `release-plz`. The per-crate `CHANGELOG.md` files are maintained by hand.
+- [ ] Run GPU tests in CI with Mesa lavapipe, so they run instead of skipping.
+- [ ] Add a benchmark regression gate. `docs/benchmarks.md` records timings, but CI does not check them.
+- [ ] Add `cargo-nextest` for faster test runs.
+- [ ] Add a pre-commit hook that runs `cargo fmt --check` and clippy.
+- [ ] Add Dependabot or Renovate for dependency updates.
 
 ## Non-Goals for v0.1
 - Photorealistic rendering.

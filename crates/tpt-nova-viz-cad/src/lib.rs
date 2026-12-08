@@ -10,6 +10,7 @@
 
 mod assembly;
 mod brep;
+mod bspline;
 mod components;
 mod explode;
 mod gltf;

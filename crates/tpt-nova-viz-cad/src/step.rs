@@ -666,7 +666,7 @@ pub fn parse_step(bytes: &[u8]) -> VizResult<CadParts> {
     if meshes.is_empty() {
         return Err(VizError::Unsupported(if skipped > 0 {
             format!(
-                    "B-rep tessellation supports only planar faces with straight edges and no holes; {skipped} face(s) skipped"
+                    "B-rep tessellation supports planar faces with holes, and cylindrical or conical faces with straight or circular edges; {skipped} face(s) skipped"
                 )
         } else if file.has_entity("ADVANCED_FACE")
             || file.has_entity("MANIFOLD_SOLID_BREP")
@@ -919,6 +919,44 @@ END-ISO-10303-21;
         Holed,
     }
 
+    /// One closed loop of straight edges through `corners` at height `z`, using entity ids from
+    /// `base` to `base + 80`. The `EDGE_LOOP` is `base + 80`.
+    fn loop_entities(base: u32, corners: &[(f64, f64)], z: f64) -> String {
+        let mut out = String::new();
+        let n = corners.len() as u32;
+        for (i, (x, y)) in corners.iter().enumerate() {
+            let i = i as u32;
+            out += &format!("#{}=CARTESIAN_POINT('',({x}.,{y}.,{z}.));\n", base + 10 + i);
+            out += &format!("#{}=VERTEX_POINT('',#{});\n", base + 20 + i, base + 10 + i);
+        }
+        for i in 0..n {
+            let next = (i + 1) % n;
+            out += &format!("#{}=DIRECTION('',(1.,0.,0.));\n", base + 30 + i);
+            out += &format!("#{}=VECTOR('',#{},1.);\n", base + 40 + i, base + 30 + i);
+            out += &format!(
+                "#{}=LINE('',#{},#{});\n",
+                base + 50 + i,
+                base + 10 + i,
+                base + 40 + i
+            );
+            out += &format!(
+                "#{}=EDGE_CURVE('',#{},#{},#{},.T.);\n",
+                base + 60 + i,
+                base + 20 + i,
+                base + 20 + next,
+                base + 50 + i
+            );
+            out += &format!(
+                "#{}=ORIENTED_EDGE('',*,*,#{},.T.);\n",
+                base + 70 + i,
+                base + 60 + i
+            );
+        }
+        let oriented: Vec<String> = (0..n).map(|i| format!("#{}", base + 70 + i)).collect();
+        out += &format!("#{}=EDGE_LOOP('',({}));\n", base + 80, oriented.join(","));
+        out
+    }
+
     /// The STEP entities of one B-rep face whose entity ids start at `b`. The outline is a
     /// 1000 mm square at height `z`, and its edges are straight `LINE`s.
     fn brep_face(b: u32, name: &str, z: f64, kind: FaceKind, same_sense: bool) -> String {
@@ -1016,13 +1054,19 @@ END-ISO-10303-21;
         );
         let mut bounds = format!("#{}", b + 81);
         if matches!(kind, FaceKind::Holed) {
-            out += &format!(
-                "#{}=FACE_BOUND('',#{},.T.);
-",
-                b + 83,
-                b + 80
+            // A 400 mm square hole, well inside the 1000 mm outline.
+            out += &loop_entities(
+                b + 1000,
+                &[
+                    (300.0, 300.0),
+                    (700.0, 300.0),
+                    (700.0, 700.0),
+                    (300.0, 700.0),
+                ],
+                z,
             );
-            bounds.push_str(&format!(",#{}", b + 83));
+            out += &format!("#{}=FACE_BOUND('',#{},.T.);\n", b + 1083, b + 1080);
+            bounds.push_str(&format!(",#{}", b + 1083));
         }
         let sense = if same_sense { ".T." } else { ".F." };
         out += &format!(
@@ -1065,18 +1109,20 @@ END-ISO-10303-21;
 
         assert_eq!(
             parts.meshes.len(),
-            2,
-            "only the two planar faces are meshed"
+            3,
+            "the two planar faces and the holed face are meshed"
         );
         assert_eq!(parts.nodes[0].name, "planar");
         assert_eq!(parts.nodes[1].name, "reversed");
+        assert_eq!(parts.nodes[2].name, "holed");
         assert_eq!(
             parts
                 .metadata
                 .properties
                 .get("skipped_faces")
                 .map(String::as_str),
-            Some("2")
+            Some("1"),
+            "only the cylinder is skipped"
         );
         assert_eq!(parts.metadata.units, CadUnits::Millimeters);
         assert!(parts.meshes[0]
@@ -1089,6 +1135,26 @@ END-ISO-10303-21;
         for n in &parts.meshes[1].normals {
             assert!((n.z + 1.0).abs() < 1e-6, "{n:?}");
         }
+        // The holed face is the 1000 mm square less its 400 mm square hole, facing +Z.
+        let holed = &parts.meshes[2];
+        for n in &holed.normals {
+            assert!((n.z - 1.0).abs() < 1e-6, "{n:?}");
+        }
+        let area: f64 = holed
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|t| {
+                let (a, b, c) = (
+                    holed.vertices[t[0] as usize].as_dvec3(),
+                    holed.vertices[t[1] as usize].as_dvec3(),
+                    holed.vertices[t[2] as usize].as_dvec3(),
+                );
+                (b - a).cross(c - a).length() / 2.0
+            })
+            .sum();
+        assert!((area - 840_000.0).abs() < 1e-3, "area {area}");
     }
 
     #[test]
@@ -1319,5 +1385,430 @@ END-ISO-10303-21;
             let radial = DVec3::new(v.x as f64, v.y as f64, 0.0).normalize();
             assert!(n.as_dvec3().dot(radial) > 0.9, "{v:?} {n:?}");
         }
+    }
+
+    #[test]
+    fn cone_that_ends_at_its_apex_is_a_fan_with_its_lateral_area() {
+        // A cone of radius 500 mm at z = 0, with its apex on the axis at z = 500 mm. Its loop is
+        // the base circle and two lines that meet at the apex.
+        let face = "\
+#500=CONICAL_SURFACE('',#501,500.,0.785398);
+#501=AXIS2_PLACEMENT_3D('',#502,$,$);
+#502=CARTESIAN_POINT('',(0.,0.,0.));
+#510=CARTESIAN_POINT('',(0.,0.,500.));
+#511=VERTEX_POINT('',#510);
+#512=CARTESIAN_POINT('',(500.,0.,0.));
+#513=VERTEX_POINT('',#512);
+#520=DIRECTION('',(1.,0.,0.));
+#521=VECTOR('',#520,1.);
+#522=LINE('',#510,#521);
+#523=EDGE_CURVE('',#511,#513,#522,.T.);
+#524=CIRCLE('',#525,500.);
+#525=AXIS2_PLACEMENT_3D('',#502,$,$);
+#526=EDGE_CURVE('',#513,#513,#524,.T.);
+#527=LINE('',#512,#521);
+#528=EDGE_CURVE('',#513,#511,#527,.T.);
+#530=ORIENTED_EDGE('',*,*,#523,.T.);
+#531=ORIENTED_EDGE('',*,*,#526,.T.);
+#532=ORIENTED_EDGE('',*,*,#528,.T.);
+#533=EDGE_LOOP('',(#530,#531,#532));
+#534=FACE_OUTER_BOUND('',#533,.T.);
+#535=ADVANCED_FACE('apex',(#534),#500,.T.);
+";
+        let parts = parse_step(brep_file(face).as_bytes()).unwrap();
+        assert_eq!(parts.meshes.len(), 1);
+        assert_eq!(parts.nodes[0].name, "apex");
+        let mesh = &parts.meshes[0];
+        let (mut area, mut outward) = (0.0, true);
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let (a, b, c) = (
+                mesh.vertices[t[0] as usize].as_dvec3(),
+                mesh.vertices[t[1] as usize].as_dvec3(),
+                mesh.vertices[t[2] as usize].as_dvec3(),
+            );
+            let normal = (b - a).cross(c - a);
+            area += normal.length() / 2.0;
+            // Every triangle faces away from the axis, as the sides of the cone do.
+            let centre = (a + b + c) / 3.0;
+            let radial = DVec3::new(centre.x, centre.y, 0.0);
+            outward &= normal.dot(radial) > 0.0;
+        }
+        assert!(outward, "a triangle faces inward");
+        let slant = (500.0f64.powi(2) + 500.0f64.powi(2)).sqrt();
+        let expected = std::f64::consts::PI * 500.0 * slant;
+        assert!(
+            (area - expected).abs() / expected < 0.01,
+            "area {area} vs {expected}"
+        );
+    }
+
+    #[test]
+    fn spherical_zone_between_two_circles_has_archimedes_area() {
+        // A zone of a 1000 mm sphere, between the equator (z = 0) and z = 600 mm. Its area is
+        // 2 pi R h, whatever the zone's position.
+        let face = "\
+#600=SPHERICAL_SURFACE('',#601,1000.);
+#601=AXIS2_PLACEMENT_3D('',#602,$,$);
+#602=CARTESIAN_POINT('',(0.,0.,0.));
+#610=CARTESIAN_POINT('',(1000.,0.,0.));
+#611=VERTEX_POINT('',#610);
+#612=CIRCLE('',#601,1000.);
+#613=EDGE_CURVE('',#611,#611,#612,.T.);
+#620=CARTESIAN_POINT('',(800.,0.,600.));
+#621=VERTEX_POINT('',#620);
+#623=CARTESIAN_POINT('',(0.,0.,600.));
+#622=AXIS2_PLACEMENT_3D('',#623,$,$);
+#624=CIRCLE('',#622,800.);
+#625=EDGE_CURVE('',#621,#621,#624,.T.);
+#630=DIRECTION('',(0.,0.,1.));
+#631=VECTOR('',#630,600.);
+#632=LINE('',#610,#631);
+#633=EDGE_CURVE('',#611,#621,#632,.T.);
+#634=LINE('',#620,#631);
+#635=EDGE_CURVE('',#621,#611,#634,.T.);
+#640=ORIENTED_EDGE('',*,*,#613,.T.);
+#641=ORIENTED_EDGE('',*,*,#633,.T.);
+#642=ORIENTED_EDGE('',*,*,#625,.T.);
+#643=ORIENTED_EDGE('',*,*,#635,.T.);
+#644=EDGE_LOOP('',(#640,#641,#642,#643));
+#645=FACE_OUTER_BOUND('',#644,.T.);
+#646=ADVANCED_FACE('zone',(#645),#600,.T.);
+";
+        let parts = parse_step(brep_file(face).as_bytes()).unwrap();
+        assert_eq!(parts.meshes.len(), 1);
+        assert_eq!(parts.nodes[0].name, "zone");
+        let mesh = &parts.meshes[0];
+        let (mut area, mut outward) = (0.0, true);
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let (a, b, c) = (
+                mesh.vertices[t[0] as usize].as_dvec3(),
+                mesh.vertices[t[1] as usize].as_dvec3(),
+                mesh.vertices[t[2] as usize].as_dvec3(),
+            );
+            let normal = (b - a).cross(c - a);
+            area += normal.length() / 2.0;
+            // The sphere is centred on the origin, so the outward direction is the centroid.
+            outward &= normal.dot((a + b + c) / 3.0) > 0.0;
+        }
+        assert!(outward, "a triangle faces inward");
+        let expected = 2.0 * std::f64::consts::PI * 1000.0 * 600.0;
+        assert!(
+            (area - expected).abs() / expected < 0.01,
+            "area {area} vs {expected}"
+        );
+    }
+    /// The entities of one circle of a torus, in the tube section at angle `phi`: a closed loop
+    /// `major + minor cos(phi)` from the axis, at height `minor sin(phi)`. Ids run from `k` to
+    /// `k + 5`, and the edge is `k + 5`.
+    fn torus_ring(k: u32, rho: f64, h: f64) -> String {
+        format!(
+            "#{k}=CARTESIAN_POINT('',({rho:.6},0.,{h:.6}));\n\
+#{v}=VERTEX_POINT('',#{k});\n\
+#{c}=CARTESIAN_POINT('',(0.,0.,{h:.6}));\n\
+#{a}=AXIS2_PLACEMENT_3D('',#{c},$,$);\n\
+#{ci}=CIRCLE('',#{a},{rho:.6});\n\
+#{e}=EDGE_CURVE('',#{v},#{v},#{ci},.T.);\n",
+            v = k + 1,
+            c = k + 2,
+            a = k + 3,
+            ci = k + 4,
+            e = k + 5
+        )
+    }
+
+    /// A zone of a torus between tube angles `phi1` and `phi2`, with a 1000 mm major and 200 mm
+    /// minor radius, as a face on a `TOROIDAL_SURFACE`.
+    fn torus_face(phi1: f64, phi2: f64) -> String {
+        let (major, minor) = (1000.0, 200.0);
+        let ring = |phi: f64| (major + minor * phi.cos(), minor * phi.sin());
+        let (rho_a, h_a) = ring(phi1);
+        let (rho_b, h_b) = ring(phi2);
+        format!(
+            "#800=TOROIDAL_SURFACE('',#801,{major:.6},{minor:.6});\n\
+#801=AXIS2_PLACEMENT_3D('',#802,$,$);\n\
+#802=CARTESIAN_POINT('',(0.,0.,0.));\n\
+{ring_a}{ring_b}\
+#830=DIRECTION('',(0.,0.,1.));\n\
+#831=VECTOR('',#830,1.);\n\
+#832=LINE('',#810,#831);\n\
+#833=EDGE_CURVE('',#811,#821,#832,.T.);\n\
+#834=LINE('',#820,#831);\n\
+#835=EDGE_CURVE('',#821,#811,#834,.T.);\n\
+#840=ORIENTED_EDGE('',*,*,#815,.T.);\n\
+#841=ORIENTED_EDGE('',*,*,#833,.T.);\n\
+#842=ORIENTED_EDGE('',*,*,#825,.T.);\n\
+#843=ORIENTED_EDGE('',*,*,#835,.T.);\n\
+#844=EDGE_LOOP('',(#840,#841,#842,#843));\n\
+#845=FACE_OUTER_BOUND('',#844,.T.);\n\
+#846=ADVANCED_FACE('torus',(#845),#800,.T.);\n",
+            ring_a = torus_ring(810, rho_a, h_a),
+            ring_b = torus_ring(820, rho_b, h_b),
+        )
+    }
+
+    /// Tessellates a torus zone and checks its area against `2 pi r (R dphi + r dsin)` and that
+    /// every triangle faces away from the tube's centre circle.
+    fn check_torus_zone(phi1: f64, phi2: f64) {
+        let (major, minor) = (1000.0f64, 200.0f64);
+        let parts = parse_step(brep_file(&torus_face(phi1, phi2)).as_bytes()).unwrap();
+        assert_eq!(parts.meshes.len(), 1);
+        let mesh = &parts.meshes[0];
+        let (mut area, mut outward) = (0.0, true);
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let (a, b, c) = (
+                mesh.vertices[t[0] as usize].as_dvec3(),
+                mesh.vertices[t[1] as usize].as_dvec3(),
+                mesh.vertices[t[2] as usize].as_dvec3(),
+            );
+            let normal = (b - a).cross(c - a);
+            area += normal.length() / 2.0;
+            let centre = (a + b + c) / 3.0;
+            let tube_centre = DVec3::new(centre.x, centre.y, 0.0).normalize() * major;
+            outward &= normal.dot(centre - tube_centre) > 0.0;
+        }
+        assert!(outward, "a triangle faces the tube's centre");
+        let expected = std::f64::consts::TAU
+            * minor
+            * (major * (phi2 - phi1) + minor * (phi2.sin() - phi1.sin()));
+        assert!(
+            (area - expected).abs() / expected.abs() < 0.01,
+            "area {area} vs {expected}"
+        );
+    }
+
+    #[test]
+    fn outer_torus_zone_has_its_analytic_area_and_faces_outward() {
+        check_torus_zone(0.0, std::f64::consts::FRAC_PI_2);
+    }
+
+    #[test]
+    fn inner_torus_zone_has_its_analytic_area_and_faces_outward() {
+        // The inside of the ring, where the surface faces the axis.
+        check_torus_zone(std::f64::consts::FRAC_PI_2, std::f64::consts::PI);
+    }
+    #[test]
+    fn sphere_cap_through_its_pole_has_archimedes_area() {
+        // The cap of a 1000 mm sphere above z = 600 mm, with the pole at z = 1000 mm. Its loop is
+        // the base circle and two lines that meet at the pole. Its area is 2 pi R h.
+        let face = "\
+#900=SPHERICAL_SURFACE('',#901,1000.);
+#901=AXIS2_PLACEMENT_3D('',#902,$,$);
+#902=CARTESIAN_POINT('',(0.,0.,0.));
+#910=CARTESIAN_POINT('',(800.,0.,600.));
+#911=VERTEX_POINT('',#910);
+#912=CARTESIAN_POINT('',(0.,0.,600.));
+#913=AXIS2_PLACEMENT_3D('',#912,$,$);
+#914=CIRCLE('',#913,800.);
+#915=EDGE_CURVE('',#911,#911,#914,.T.);
+#920=CARTESIAN_POINT('',(0.,0.,1000.));
+#921=VERTEX_POINT('',#920);
+#930=DIRECTION('',(0.,0.,1.));
+#931=VECTOR('',#930,1.);
+#932=LINE('',#910,#931);
+#933=EDGE_CURVE('',#911,#921,#932,.T.);
+#934=LINE('',#920,#931);
+#935=EDGE_CURVE('',#921,#911,#934,.T.);
+#940=ORIENTED_EDGE('',*,*,#915,.T.);
+#941=ORIENTED_EDGE('',*,*,#933,.T.);
+#942=ORIENTED_EDGE('',*,*,#935,.T.);
+#943=EDGE_LOOP('',(#940,#941,#942));
+#944=FACE_OUTER_BOUND('',#943,.T.);
+#945=ADVANCED_FACE('cap',(#944),#900,.T.);
+";
+        let parts = parse_step(brep_file(face).as_bytes()).unwrap();
+        assert_eq!(parts.meshes.len(), 1);
+        assert_eq!(parts.nodes[0].name, "cap");
+        let mesh = &parts.meshes[0];
+        let (mut area, mut outward) = (0.0, true);
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let (a, b, c) = (
+                mesh.vertices[t[0] as usize].as_dvec3(),
+                mesh.vertices[t[1] as usize].as_dvec3(),
+                mesh.vertices[t[2] as usize].as_dvec3(),
+            );
+            let normal = (b - a).cross(c - a);
+            area += normal.length() / 2.0;
+            outward &= normal.dot((a + b + c) / 3.0) > 0.0;
+        }
+        assert!(outward, "a triangle faces inward");
+        let expected = 2.0 * std::f64::consts::PI * 1000.0 * 400.0;
+        assert!(
+            (area - expected).abs() / expected < 0.01,
+            "area {area} vs {expected}"
+        );
+    }
+    /// An untrimmed B-spline patch in the plane z = 0. Its control points are `(xs[i], ys[j], 0)`,
+    /// with knots `0` and `1` repeated `n` times, so the patch is degree `n - 1` in each direction.
+    /// Its outer loop runs through `corners`.
+    fn bspline_face(
+        b: u32,
+        name: &str,
+        xs: &[f64],
+        ys: &[f64],
+        corners: [(f64, f64); 4],
+        same_sense: bool,
+    ) -> String {
+        let n = xs.len();
+        let d = n - 1;
+        let pid = |i: usize, j: usize| b + 100 + (i * n + j) as u32;
+        let mut out = String::new();
+        for (i, x) in xs.iter().enumerate() {
+            for (j, y) in ys.iter().enumerate() {
+                out += &format!(
+                    "#{}=CARTESIAN_POINT('',({:.6},{:.6},0.));
+",
+                    pid(i, j),
+                    x,
+                    y
+                );
+            }
+        }
+        let rows = (0..n)
+            .map(|i| {
+                let row = (0..n)
+                    .map(|j| format!("#{}", pid(i, j)))
+                    .collect::<Vec<_>>()
+                    .join(",");
+                format!("({row})")
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        out += &format!(
+            "#{b}=B_SPLINE_SURFACE_WITH_KNOTS('',{d},{d},({rows}),.UNSPECIFIED.,.F.,.F.,.F.,({n},{n}),({n},{n}),(0.,1.),(0.,1.),.UNSPECIFIED.);\n"
+        );
+        out += &loop_entities(b + 1000, &corners, 0.0);
+        out += &format!("#{}=FACE_OUTER_BOUND('',#{},.T.);\n", b + 1081, b + 1080);
+        let sense = if same_sense { ".T." } else { ".F." };
+        out += &format!(
+            "#{}=ADVANCED_FACE('{name}',(#{}),#{b},{sense});\n",
+            b + 1082,
+            b + 1081
+        );
+        out
+    }
+
+    /// The area of a mesh's triangles and whether each non-degenerate one faces +Z.
+    fn planar_mesh_area_and_up(mesh: &CadMesh) -> (f64, bool) {
+        let mut area = 0.0;
+        let mut up = true;
+        for t in mesh.indices.as_chunks::<3>().0 {
+            let (a, b, c) = (
+                mesh.vertices[t[0] as usize].as_dvec3(),
+                mesh.vertices[t[1] as usize].as_dvec3(),
+                mesh.vertices[t[2] as usize].as_dvec3(),
+            );
+            let normal = (b - a).cross(c - a);
+            // A triangle collapsed to a point, as at a sector's apex, has no direction to check.
+            if normal.length() < 1e-9 {
+                continue;
+            }
+            area += normal.length() / 2.0;
+            up &= normal.z > 0.0;
+        }
+        (area, up)
+    }
+
+    #[test]
+    fn bilinear_b_spline_square_is_tessellated_with_its_area() {
+        let corners = [(0.0, 0.0), (1000.0, 0.0), (1000.0, 1000.0), (0.0, 1000.0)];
+        let face = bspline_face(600, "patch", &[0.0, 1000.0], &[0.0, 1000.0], corners, true);
+        let parts = parse_step(brep_file(&face).as_bytes()).unwrap();
+        assert_eq!(parts.meshes.len(), 1);
+        assert_eq!(parts.nodes[0].name, "patch");
+        let (area, up) = planar_mesh_area_and_up(&parts.meshes[0]);
+        assert!((area - 1.0e6).abs() / 1.0e6 < 1e-9, "area {area}");
+        assert!(up, "a triangle faces down");
+    }
+
+    #[test]
+    fn quadratic_b_spline_patch_with_uneven_parameters_keeps_its_area() {
+        // The x parameter is a quadratic that is not evenly spaced (x = 1200 u - 200 u^2), so the
+        // grid is uneven in space. The patch still covers the 1000 mm square exactly.
+        let corners = [(0.0, 0.0), (1000.0, 0.0), (1000.0, 1000.0), (0.0, 1000.0)];
+        let face = bspline_face(
+            700,
+            "warped",
+            &[0.0, 600.0, 1000.0],
+            &[0.0, 500.0, 1000.0],
+            corners,
+            true,
+        );
+        let parts = parse_step(brep_file(&face).as_bytes()).unwrap();
+        assert_eq!(parts.meshes.len(), 1);
+        let (area, up) = planar_mesh_area_and_up(&parts.meshes[0]);
+        assert!((area - 1.0e6).abs() / 1.0e6 < 1e-9, "area {area}");
+        assert!(up, "a triangle faces down");
+    }
+
+    #[test]
+    fn trimmed_b_spline_patch_is_skipped_with_a_reason() {
+        // The loop covers only the lower-left quarter of the domain, so the patch is trimmed.
+        let corners = [(0.0, 0.0), (500.0, 0.0), (500.0, 500.0), (0.0, 500.0)];
+        let face = bspline_face(
+            800,
+            "trimmed",
+            &[0.0, 1000.0],
+            &[0.0, 1000.0],
+            corners,
+            true,
+        );
+        match parse_step(brep_file(&face).as_bytes()) {
+            Err(VizError::Unsupported(m)) => assert!(m.contains("1 face"), "{m}"),
+            other => panic!("expected Unsupported, got {other:?}"),
+        }
+    }
+    /// A rational quarter-disc of radius 1000 mm in the plane z = 0, written as a complex entity.
+    /// Its u direction is a quadratic rational arc from (1000, 0) to (0, 1000), and its v direction
+    /// runs from the arc to the centre, so the patch is the sector.
+    fn rational_sector_face(b: u32) -> String {
+        let w = std::f64::consts::FRAC_1_SQRT_2;
+        let arc = [(1000.0, 0.0), (1000.0, 1000.0), (0.0, 1000.0)];
+        let weights = [1.0, w, 1.0];
+        let on_arc = |i: usize| b + 100 + 2 * i as u32;
+        let at_centre = |i: usize| b + 101 + 2 * i as u32;
+        let mut out = String::new();
+        for (i, (x, y)) in arc.iter().enumerate() {
+            out += &format!("#{}=CARTESIAN_POINT('',({x:.6},{y:.6},0.));\n", on_arc(i));
+            out += &format!("#{}=CARTESIAN_POINT('',(0.,0.,0.));\n", at_centre(i));
+        }
+        let rows = (0..3)
+            .map(|i| format!("(#{},#{})", on_arc(i), at_centre(i)))
+            .collect::<Vec<_>>()
+            .join(",");
+        let wrows = weights
+            .iter()
+            .map(|w| format!("({w:.9},{w:.9})"))
+            .collect::<Vec<_>>()
+            .join(",");
+        out += &format!(
+            "#{b}=(BOUNDED_SURFACE() B_SPLINE_SURFACE('',2,1,({rows}),.UNSPECIFIED.,.F.,.F.,.F.) B_SPLINE_SURFACE_WITH_KNOTS((3,3),(2,2),(0.,1.),(0.,1.),.UNSPECIFIED.) GEOMETRIC_REPRESENTATION_ITEM() RATIONAL_B_SPLINE_SURFACE(({wrows})) REPRESENTATION_ITEM('') SURFACE());\n"
+        );
+        out += &loop_entities(
+            b + 1000,
+            &[(1000.0, 0.0), (0.0, 1000.0), (0.0, 0.0), (0.0, 0.0)],
+            0.0,
+        );
+        out += &format!("#{}=FACE_OUTER_BOUND('',#{},.T.);\n", b + 1081, b + 1080);
+        out += &format!(
+            "#{}=ADVANCED_FACE('sector',(#{}),#{b},.T.);\n",
+            b + 1082,
+            b + 1081
+        );
+        out
+    }
+
+    #[test]
+    fn rational_sector_patch_has_the_area_of_its_quarter_disc() {
+        let parts = parse_step(brep_file(&rational_sector_face(900)).as_bytes()).unwrap();
+        assert_eq!(parts.meshes.len(), 1);
+        assert_eq!(parts.nodes[0].name, "sector");
+        let (area, up) = planar_mesh_area_and_up(&parts.meshes[0]);
+        let expected = std::f64::consts::FRAC_PI_4 * 1000.0 * 1000.0;
+        // The 24 cells of the grid cut a little off each arc, so allow half a per cent.
+        assert!(
+            (area - expected).abs() / expected < 5e-3,
+            "area {area} vs {expected}"
+        );
+        assert!(up, "a triangle faces down");
     }
 }
