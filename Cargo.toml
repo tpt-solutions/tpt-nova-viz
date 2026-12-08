@@ -12,6 +12,9 @@ members = [
     "crates/tpt-nova-viz-export",
     "crates/tpt-nova-viz-render",
     "crates/tpt-nova-viz-ui",
+    "crates/tpt-nova-viz-cli",
+    "crates/tpt-nova-viz-python",
+    "crates/tpt-nova-viz-web",
 ]
 
 [workspace.package]
@@ -33,9 +36,10 @@ tpt-nova-viz-camera = { path = "crates/tpt-nova-viz-camera", version = "0.1.0" }
 tpt-nova-viz-export = { path = "crates/tpt-nova-viz-export", version = "0.1.0" }
 tpt-nova-viz-render = { path = "crates/tpt-nova-viz-render", version = "0.1.0" }
 
-# Upstream tpt-nova (path siblings, see README.md)
-tpt-nova-ecs = { path = "../tpt-nova/crates/tpt-nova-ecs", version = ">=0.1.0,<0.2.0" }
-tpt-nova-drivers = { path = "../tpt-nova/crates/tpt-nova-drivers", version = ">=0.1.0,<0.2.0" }
+# Upstream tpt-nova, pinned to a commit so a fresh clone builds the same code.
+# Bump the rev deliberately; both crates must come from the same rev.
+tpt-nova-ecs = { git = "https://github.com/tpt-solutions/tpt-nova.git", rev = "2ff71ab973ec20d17402c193d1d1962ac27e29e6" }
+tpt-nova-drivers = { git = "https://github.com/tpt-solutions/tpt-nova.git", rev = "2ff71ab973ec20d17402c193d1d1962ac27e29e6" }
 
 # Third-party (all MIT or Apache-2.0)
 glam = { version = "0.29", features = ["std", "serde"] }
@@ -48,6 +52,8 @@ e57 = "0.11"
 wgpu = "30"
 bytemuck = { version = "1", features = ["derive"] }
 pollster = "0.3"
+# Native open dialogs for the viewer (MIT). Used only by tpt-nova-viz-ui.
+rfd = "0.17"
 egui = "0.38"
 egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "links", "x11", "wayland"] }
 egui-wgpu = "0.38"

@@ -13,6 +13,9 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
 
+# tpt-nova is a git dependency pinned to a commit in the workspace Cargo.toml, so no job
+# needs a sibling checkout. A fresh clone builds on its own.
+
 jobs:
   naming:
     runs-on: ubuntu-latest
@@ -35,72 +38,27 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: tpt-nova-viz
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-nova
-          path: tpt-nova
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-math
-          path: tpt-math
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-media
-          path: tpt-media
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt
-      - working-directory: tpt-nova-viz
-        run: cargo fmt --all --check
+      - run: cargo fmt --all --check
 
   deny:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: tpt-nova-viz
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-nova
-          path: tpt-nova
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-math
-          path: tpt-math
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-media
-          path: tpt-media
       - uses: EmbarkStudios/cargo-deny-action@v2
         with:
           command: check licenses sources bans advisories
-          manifest-path: tpt-nova-viz/Cargo.toml
 
   clippy:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: tpt-nova-viz
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-nova
-          path: tpt-nova
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-math
-          path: tpt-math
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-media
-          path: tpt-media
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - working-directory: tpt-nova-viz
-        run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets -- -D warnings
 
   test:
     strategy:
@@ -110,44 +68,77 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          path: tpt-nova-viz
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-nova
-          path: tpt-nova
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-math
-          path: tpt-math
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-media
-          path: tpt-media
       - uses: dtolnay/rust-toolchain@stable
-      - working-directory: tpt-nova-viz
-        run: cargo test --workspace
+      - run: cargo test --workspace
+
+  # Hosted runners have no GPU, so GPU tests skip unless a software Vulkan driver is present.
+  # Mesa lavapipe is that driver. TPT_GPU_REQUIRED=1 turns a missing adapter into a failure,
+  # so this job cannot pass by skipping.
+  gpu-test:
+    runs-on: ubuntu-latest
+    env:
+      TPT_GPU_REQUIRED: "1"
+      WGPU_BACKEND: vulkan
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Mesa lavapipe (software Vulkan)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --workspace
+
+  nextest:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@nextest
+      - run: cargo nextest run --workspace
 
   docs:
+    runs-on: ubuntu-latest
+    env:
+      RUSTDOCFLAGS: "-D warnings"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo doc --workspace --no-deps
+
+  wasm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      # The browser crate is CPU-only. tpt-nova-viz-volume does not build for wasm32 (see the
+      # crate's lib.rs), so this job checks the browser crate alone.
+      - run: cargo check -p tpt-nova-viz-web --target wasm32-unknown-unknown
+
+  # The crates are publish = false, so cargo-semver-checks has no published release to compare
+  # against and skips them. The job is in place for the first release PR, when the crates are
+  # published; until then it reports no checks and passes.
+  semver:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
-          path: tpt-nova-viz
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-nova
-          path: tpt-nova
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-math
-          path: tpt-math
-      - uses: actions/checkout@v4
-        with:
-          repository: tpt-solutions/tpt-media
-          path: tpt-media
+          fetch-depth: 0
       - uses: dtolnay/rust-toolchain@stable
-      - working-directory: tpt-nova-viz
-        env:
-          RUSTDOCFLAGS: "-D warnings"
-        run: cargo doc --workspace --no-deps
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-semver-checks
+      - run: cargo semver-checks check-release --workspace --baseline-rev "${{ github.event.pull_request.base.sha }}"
+
+  # Relative gate: the same runner times the base and the head, so absolute speed does not matter.
+  bench-gate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - run: bash scripts/bench-gate.sh "${{ github.event.pull_request.base.sha }}" .

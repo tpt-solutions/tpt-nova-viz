@@ -1,0 +1,6 @@
+# release-plz: opens release PRs with version bumps and CHANGELOG entries from commit history.
+# Nothing is published until `publish` is enabled and a registry token is configured.
+[workspace]
+changelog_update = true
+git_release_enable = false
+publish = false
