@@ -5,6 +5,36 @@
 //! point clouds, CAD meshes, measurement, annotation, volumetric data, precision camera
 //! controls and export. Each subsystem is a feature-gated crate re-exported here.
 //!
+//! # Getting started
+//!
+//! Load a CAD part, measure it, and read the result back. Each subsystem is a module
+//! re-exported from this crate (`cad`, `measure`, `pointcloud`, `volume`, ...).
+//!
+//! ```
+//! use tpt_nova_viz::cad::{parse_obj, CadModel, CadSource, CadUnits};
+//! use tpt_nova_viz::core::VizResult;
+//! use tpt_nova_viz::measure::{Measurement, MeasurementKind, MeasurementUnit};
+//!
+//! # fn main() -> VizResult<()> {
+//! // One triangle, authored in millimetres.
+//! let parts = parse_obj("v 0 0 0\nv 250 0 0\nv 0 40 0\nf 1 2 3\n", None)?;
+//! let model = CadModel::from_parts(CadSource::Obj { path: "part.obj".into() }, parts);
+//! let to_m = CadUnits::Millimeters.meters_per_unit();
+//! let v = &model.meshes[0].vertices;
+//! let span = Measurement::new(
+//!     MeasurementKind::Distance,
+//!     MeasurementUnit::Millimeters,
+//!     vec![v[0].as_dvec3() * to_m, v[1].as_dvec3() * to_m],
+//! );
+//! assert_eq!(span.formatted(1), "250.0 mm");
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Runnable programs are in `crates/tpt-nova-viz/examples/`: `pipeline`, `measure_part`,
+//! `pts_lod`, `dicom_window_level` and `annotated_report`. Sample data for them is written by
+//! `make_samples`.
+//!
 //! [`install_resources`] and [`install_systems`] register the CPU-side systems with a
 //! `tpt-nova-ecs` world and schedule. [`install_drivers`] registers and activates the default
 //! `tpt-nova-drivers` drivers for the enabled subsystems; the hot-swap tests swap versions

@@ -50,13 +50,15 @@ pub struct AnnotationState {
 }
 
 fn ids(world: &mut World) -> AnnotationId {
-    if world.resource::<AnnotationIds>().is_none() {
-        world.add_resource(AnnotationIds::default());
+    if let Some(ids) = world.resource_mut::<AnnotationIds>() {
+        return ids.allocate();
     }
-    world
-        .resource_mut::<AnnotationIds>()
-        .expect("inserted above")
-        .allocate()
+    // First use in this world: insert the counter and allocate from it directly, so no
+    // lookup can fail after the insert.
+    let mut ids = AnnotationIds::default();
+    let id = ids.allocate();
+    world.add_resource(ids);
+    id
 }
 
 /// Creates an empty layer and returns its entity.

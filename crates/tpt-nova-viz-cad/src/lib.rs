@@ -12,6 +12,7 @@ mod assembly;
 mod brep;
 mod bspline;
 mod components;
+mod diff;
 mod explode;
 mod gltf;
 #[cfg(feature = "render")]
@@ -30,6 +31,7 @@ pub use brep::{CadTessellationDriver, EarClipTessellator};
 pub use components::{
     CadMaterial, CadMesh, CadMetadata, CadModel, CadNode, CadParts, CadSource, CadUnits,
 };
+pub use diff::{diff_models, AssemblyDiff, DiffTolerance};
 pub use explode::{cad_explode_system, explode_offsets, CadExplode, ExplodeAnimation};
 pub use gltf::{base64_decode, parse_gltf};
 #[cfg(feature = "render")]

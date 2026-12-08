@@ -1,0 +1,9 @@
+# cargo-generate template: cargo generate --git <repo> templates/viewer-app --name my-viewer
+[template]
+cargo_generate_version = ">=0.10.0"
+description = "A command-line app that loads a CAD part, measures it, and writes an annotation report"
+
+[placeholders.tpt_nova_viz_rev]
+type = "string"
+prompt = "tpt-nova-viz git revision to build against (a commit or tag)"
+default = "master"

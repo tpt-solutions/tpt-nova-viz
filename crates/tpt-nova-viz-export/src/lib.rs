@@ -23,7 +23,7 @@ pub use job::{
     export_progress_system, spawn_export, ExportControl, ExportFormat, ExportHandle, ExportJob,
     ExportJobs, ExportSettings, ExportStatus, PageSize,
 };
-pub use pdf::{write_pdf, PdfLine, PdfPage, PdfText};
+pub use pdf::{write_pdf, PdfImage, PdfLine, PdfPage, PdfText};
 pub use scene::{
     write_gltf, write_obj, write_stl_binary, GltfExporter, ObjExporter, SceneExporter, StlExporter,
 };
