@@ -2,9 +2,13 @@
 //! What the viewer shows: a demo point grid, a synthetic volume, their cameras, and the state
 //! the controls change.
 use std::ops::RangeInclusive;
-use tpt_nova_viz_core::{DMat4, DVec3, ViewParams, VizResult};
+use tpt_nova_viz_core::{Aabb, DMat4, DVec3, ViewParams, VizResult};
+use tpt_nova_viz_pointcloud::{LodSettings, Octree};
 use tpt_nova_viz_render::{Scene, ScenePoint};
-use tpt_nova_viz_volume::{RayCamera, RenderOptions, TransferFunction, Volume};
+use tpt_nova_viz_volume::{Axis, RayCamera, RenderOptions, TransferFunction, Volume};
+
+/// Most points drawn from a point cloud in one frame. Nodes beyond this are skipped.
+pub const CLOUD_POINT_BUDGET: usize = 2_000_000;
 
 /// Point sizes the slider allows, in pixels.
 pub const POINT_SIZE_RANGE: RangeInclusive<f32> = 1.0..=12.0;
@@ -30,11 +34,24 @@ const BACKGROUND: [u8; 4] = [18, 18, 24, 255];
 /// Which content the viewport shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum ViewMode {
-    /// The coloured point grid.
+    /// The coloured point grid, or a loaded point cloud.
     Points,
     /// The synthetic volume, direct volume rendered.
     #[default]
     Volume,
+    /// One slice of the volume, with measurements made by clicking two points on it.
+    Slice,
+}
+
+/// What the point view drew last frame, for the status bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CloudStats {
+    /// Points in the chosen nodes that were drawn.
+    pub drawn: usize,
+    /// Points in the whole cloud.
+    pub total: usize,
+    /// Octree nodes selected for the view.
+    pub nodes: usize,
 }
 
 /// Values the controls write. Nothing else in the viewer holds state.
@@ -51,6 +68,14 @@ pub struct ViewerState {
     pub dicom_path: String,
     /// Set by the Load button; the frame loop does the load and clears it.
     pub load_requested: bool,
+    /// Set by the Browse button; the frame loop opens a folder dialog and clears it.
+    pub browse_requested: bool,
+    /// Dimensions of the volume on screen, filled in by the frame loop for the status bar.
+    pub volume_dims: Option<[usize; 3]>,
+    /// Voxel size of the volume on screen, in metres.
+    pub volume_spacing_m: Option<[f64; 3]>,
+    /// Whether the keyboard shortcut overlay is open.
+    pub show_shortcuts: bool,
     /// Result of the last load or export, or why it failed.
     pub status: String,
     /// File the viewport is saved to. The extension picks PNG or JPEG.
@@ -61,6 +86,38 @@ pub struct ViewerState {
     pub export_requested: bool,
     /// Colour and opacity of the volume, over normalised values `0..=1`.
     pub transfer: TransferFunction,
+    /// Axis the slice view cuts along.
+    pub slice_axis: Axis,
+    /// Slice number along `slice_axis`, clamped by the frame loop to the volume.
+    pub slice_index: usize,
+    /// Number of slices along `slice_axis`, set by the frame loop for the slider.
+    pub slice_count: usize,
+    /// Size of the slice image in pixels, set by the frame loop.
+    pub slice_px: Option<[usize; 2]>,
+    /// A click on the slice image, as `0..=1` across its width and height, from the last frame.
+    pub slice_click: Option<[f32; 2]>,
+    /// Set by a right click on the slice; drops the points placed so far.
+    pub measure_cancel: bool,
+    /// Set by Undo or Ctrl+Z; the frame loop removes the last measurement.
+    pub undo_requested: bool,
+    /// Set by Redo or Ctrl+Y; the frame loop restores the last undone measurement.
+    pub redo_requested: bool,
+    /// Points placed for the measurement in progress (0 or 1).
+    pub pending_points: usize,
+    /// Completed measurements, one line each, for the panel.
+    pub measure_lines: Vec<String>,
+    /// File the measurement report is written to. The extension must be `.pdf`.
+    pub report_path: String,
+    /// Set by the Save report button; the frame loop writes the report and clears it.
+    pub report_requested: bool,
+    /// Point cloud file to load in the point view.
+    pub cloud_path: String,
+    /// Set by the Load button for a point cloud; the frame loop starts the read and clears it.
+    pub cloud_requested: bool,
+    /// Set by the Browse button for a point cloud; the frame loop opens the dialog and clears it.
+    pub cloud_browse_requested: bool,
+    /// What the point view drew last frame, when a point cloud is shown.
+    pub cloud_stats: Option<CloudStats>,
 }
 
 impl Default for ViewerState {
@@ -72,11 +129,31 @@ impl Default for ViewerState {
             level: 0.5,
             dicom_path: String::new(),
             load_requested: false,
+            browse_requested: false,
+            volume_dims: None,
+            volume_spacing_m: None,
+            show_shortcuts: false,
             status: String::new(),
             export_path: "tpt-nova-viz.png".to_owned(),
             export_scale: 2,
             export_requested: false,
             transfer: TransferFunction::default(),
+            slice_axis: Axis::Axial,
+            slice_index: 32,
+            slice_count: 0,
+            slice_px: None,
+            slice_click: None,
+            measure_cancel: false,
+            undo_requested: false,
+            redo_requested: false,
+            pending_points: 0,
+            measure_lines: Vec::new(),
+            report_path: "tpt-nova-viz-report.pdf".to_owned(),
+            report_requested: false,
+            cloud_path: String::new(),
+            cloud_requested: false,
+            cloud_browse_requested: false,
+            cloud_stats: None,
         }
     }
 }
@@ -118,6 +195,96 @@ pub fn demo_scene(point_size: f32) -> Scene {
         background: BACKGROUND,
         points,
         ..Default::default()
+    }
+}
+
+/// Number of slices along `axis` for a volume of `dims`.
+pub fn slice_count(dims: [usize; 3], axis: Axis) -> usize {
+    match axis {
+        Axis::Axial => dims[2],
+        Axis::Coronal => dims[1],
+        Axis::Sagittal => dims[0],
+    }
+}
+
+/// The world point under a click on a slice image, in metres. `norm` is the click across the
+/// image as `0..=1`, from its top-left corner. Image rows run top-down and the volume's vertical
+/// axis runs up, as in `tpt_nova_viz_volume::render_slice`. Voxel centres are used.
+pub fn slice_point_world(
+    norm: [f32; 2],
+    axis: Axis,
+    index: usize,
+    dims: [usize; 3],
+    spacing: DVec3,
+) -> DVec3 {
+    let (w, h, fixed) = match axis {
+        Axis::Axial => (dims[0], dims[1], index),
+        Axis::Coronal => (dims[0], dims[2], index),
+        Axis::Sagittal => (dims[1], dims[2], index),
+    };
+    let col = ((norm[0].clamp(0.0, 1.0) * w as f32) as usize).min(w.saturating_sub(1));
+    let row = ((norm[1].clamp(0.0, 1.0) * h as f32) as usize).min(h.saturating_sub(1));
+    // Row 0 is the top of the image, which is the highest coordinate on the vertical axis.
+    let v = h.saturating_sub(1) - row;
+    let voxel = match axis {
+        Axis::Axial => DVec3::new(col as f64, v as f64, fixed as f64),
+        Axis::Coronal => DVec3::new(col as f64, fixed as f64, v as f64),
+        Axis::Sagittal => DVec3::new(fixed as f64, col as f64, v as f64),
+    };
+    (voxel + DVec3::splat(0.5)) * spacing
+}
+
+/// Points of a point cloud for one frame, chosen by level of detail for `view`. Stops adding
+/// nodes once `budget` points are in the scene.
+pub fn cloud_scene(
+    octree: &Octree,
+    view: &ViewParams,
+    origin: DVec3,
+    point_size: f32,
+    budget: usize,
+) -> (Scene, CloudStats) {
+    let selections = octree.select(view, LodSettings::default());
+    let mut points = Vec::new();
+    for sel in &selections {
+        for p in octree.node_points(sel.node) {
+            if points.len() >= budget {
+                break;
+            }
+            points.push(ScenePoint {
+                // Drawn relative to `origin`, so file coordinates far from zero keep precision.
+                position: p.position - origin,
+                color: [p.rgb[0], p.rgb[1], p.rgb[2], 255],
+                size: point_size,
+            });
+        }
+    }
+    let stats = CloudStats {
+        drawn: points.len(),
+        total: octree.points().len(),
+        nodes: selections.len(),
+    };
+    let scene = Scene {
+        background: BACKGROUND,
+        points,
+        ..Default::default()
+    };
+    (scene, stats)
+}
+
+/// A perspective camera that frames `bounds` from the front, for a viewport of the given size.
+pub fn camera_for_bounds(bounds: &Aabb, width: u32, height: u32) -> ViewParams {
+    let center = bounds.center();
+    let radius = (bounds.diagonal() * 0.5).max(1e-6);
+    let fov_y = 45f64.to_radians();
+    let eye = center + DVec3::new(0.0, 0.0, radius / (fov_y * 0.5).sin() * 1.1);
+    let aspect = f64::from(width.max(1)) / f64::from(height.max(1));
+    let proj = DMat4::perspective_rh_gl(fov_y, aspect, radius * 0.01, radius * 100.0);
+    let view = DMat4::look_at_rh(eye, center, DVec3::Y);
+    ViewParams {
+        eye,
+        view_proj: proj * view,
+        fov_y,
+        viewport_height_px: height.max(1) as f32,
     }
 }
 
@@ -196,6 +363,26 @@ pub fn volume_options(state: &ViewerState) -> RenderOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slice_clicks_map_to_voxel_centres_with_the_image_flipped() {
+        let spacing = DVec3::new(0.001, 0.002, 0.003);
+        let dims = [4, 3, 2];
+        // Top-left of an axial slice is column 0, the highest row of y.
+        let top_left = slice_point_world([0.0, 0.0], Axis::Axial, 1, dims, spacing);
+        assert!((top_left - DVec3::new(0.5, 2.5, 1.5) * spacing).length() < 1e-12);
+        // Bottom-right is column 3, row 0 of y.
+        let bottom_right = slice_point_world([0.99, 0.99], Axis::Axial, 1, dims, spacing);
+        assert!((bottom_right - DVec3::new(3.5, 0.5, 1.5) * spacing).length() < 1e-12);
+    }
+
+    #[test]
+    fn slice_count_follows_the_axis() {
+        let dims = [4, 5, 6];
+        assert_eq!(slice_count(dims, Axis::Axial), 6);
+        assert_eq!(slice_count(dims, Axis::Coronal), 5);
+        assert_eq!(slice_count(dims, Axis::Sagittal), 4);
+    }
 
     #[test]
     fn point_size_is_clamped_to_the_slider_range() {

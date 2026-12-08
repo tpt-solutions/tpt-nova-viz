@@ -14,12 +14,15 @@ tpt-nova-viz-core.workspace = true
 tpt-nova-viz-render.workspace = true
 tpt-nova-viz-volume.workspace = true
 tpt-nova-viz-export.workspace = true
+tpt-nova-viz-measure.workspace = true
+tpt-nova-viz-pointcloud.workspace = true
 egui.workspace = true
 egui-winit.workspace = true
 egui-wgpu.workspace = true
 winit.workspace = true
 wgpu.workspace = true
 pollster.workspace = true
+rfd.workspace = true
 
 [[bin]]
 name = "tpt-nova-viz-viewer"

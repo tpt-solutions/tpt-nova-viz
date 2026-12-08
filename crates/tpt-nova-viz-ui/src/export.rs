@@ -1,27 +1,45 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Saves the viewer's current view to an image file at any size. The worker thread makes its own
 //! GPU renderer and draws there, so a large export does not stall the window.
-use crate::scene::{camera, demo_scene, volume_camera, volume_options, ViewMode, ViewerState};
+use crate::scene::{
+    camera, camera_for_bounds, cloud_scene, demo_scene, volume_camera, volume_options, ViewMode,
+    ViewerState, CLOUD_POINT_BUDGET,
+};
 use std::path::PathBuf;
 use std::sync::Arc;
+use tpt_nova_viz_core::Aabb;
 use tpt_nova_viz_core::{RgbaImage, VizError, VizResult};
 use tpt_nova_viz_export::{spawn_export, write_image, ExportHandle};
+use tpt_nova_viz_pointcloud::Octree;
 use tpt_nova_viz_render::GpuRenderer;
+use tpt_nova_viz_volume::render_slice;
 use tpt_nova_viz_volume::{render_dvr_uploaded_into, upload_volume, Volume};
 
 /// What an export draws: the point grid, or the volume with the state's transfer function and
 /// window settings.
 pub enum ExportContent {
     Points(ViewerState),
+    /// A loaded point cloud, with its octree and bounds.
+    Cloud(Arc<Octree>, Aabb, ViewerState),
     Volume(Arc<Volume>, ViewerState),
+    /// One slice at the volume's own resolution. The export size setting does not apply.
+    Slice(Arc<Volume>, ViewerState),
 }
 
 impl ExportContent {
     /// Builds the content for the view the state describes. A volume view needs the volume.
-    pub fn for_view(state: &ViewerState, volume: &Arc<Volume>) -> Self {
+    pub fn for_view(
+        state: &ViewerState,
+        volume: &Arc<Volume>,
+        cloud: Option<&(Arc<Octree>, Aabb)>,
+    ) -> Self {
         match state.mode {
-            ViewMode::Points => Self::Points(state.clone()),
+            ViewMode::Points => match cloud {
+                Some((octree, bounds)) => Self::Cloud(Arc::clone(octree), *bounds, state.clone()),
+                None => Self::Points(state.clone()),
+            },
             ViewMode::Volume => Self::Volume(Arc::clone(volume), state.clone()),
+            ViewMode::Slice => Self::Slice(Arc::clone(volume), state.clone()),
         }
     }
 }
@@ -34,6 +52,22 @@ fn render_content(
     height: u32,
 ) -> VizResult<RgbaImage> {
     match content {
+        ExportContent::Slice(volume, state) => Ok(render_slice(
+            volume,
+            state.slice_axis,
+            state
+                .slice_index
+                .min(crate::scene::slice_count(volume.dims, state.slice_axis).saturating_sub(1)),
+            state.window,
+            state.level,
+        )),
+        ExportContent::Cloud(octree, bounds, state) => {
+            let view = camera_for_bounds(bounds, width, height);
+            let origin = bounds.center();
+            let (scene, _) =
+                cloud_scene(octree, &view, origin, state.point_size, CLOUD_POINT_BUDGET);
+            renderer.render(&scene, &view, width, height)
+        }
         ExportContent::Points(state) => renderer.render(
             &demo_scene(state.point_size),
             &camera(width, height),
@@ -101,7 +135,7 @@ mod tests {
     #[test]
     fn zero_sized_export_is_rejected() {
         let volume = Arc::new(phantom().unwrap());
-        let content = ExportContent::for_view(&ViewerState::default(), &volume);
+        let content = ExportContent::for_view(&ViewerState::default(), &volume, None);
         assert!(start_export(content, 0, 64, "unused.png").is_err());
     }
 
@@ -111,7 +145,7 @@ mod tests {
             return;
         }
         let volume = Arc::new(phantom().unwrap());
-        let content = ExportContent::for_view(&ViewerState::default(), &volume);
+        let content = ExportContent::for_view(&ViewerState::default(), &volume, None);
         let dir = std::env::temp_dir().join(format!("tpt-ui-export-vol-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("volume.png");
@@ -137,7 +171,7 @@ mod tests {
             mode: ViewMode::Points,
             ..Default::default()
         };
-        let content = ExportContent::for_view(&state, &volume);
+        let content = ExportContent::for_view(&state, &volume, None);
         let dir = std::env::temp_dir().join(format!("tpt-ui-export-pts-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("points.png");
