@@ -1,0 +1,22 @@
+[package]
+name = "tpt-nova-viz-python"
+description = "Python bindings for tpt-nova-viz, built with maturin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "tpt_nova_viz_native"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+tpt-nova-viz-cad.workspace = true
+tpt-nova-viz-core.workspace = true
+tpt-nova-viz-measure.workspace = true
+tpt-nova-viz-pointcloud.workspace = true
+tpt-nova-viz-export.workspace = true
+tpt-nova-viz-volume.workspace = true
+pyo3 = { version = "0.30", features = ["extension-module"] }

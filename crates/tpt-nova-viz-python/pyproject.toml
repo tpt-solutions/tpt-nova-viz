@@ -1,0 +1,19 @@
+[build-system]
+requires = ["maturin>=1.5,<2"]
+build-backend = "maturin"
+
+[project]
+name = "tpt-nova-viz"
+version = "0.1.0"
+description = "Point cloud, CAD, measurement and volume tools for tpt-nova-viz, from Python"
+license = { text = "MIT OR Apache-2.0" }
+requires-python = ">=3.9"
+classifiers = [
+    "Programming Language :: Rust",
+    "Programming Language :: Python :: Implementation :: CPython",
+]
+
+[tool.maturin]
+python-source = "python"
+module-name = "tpt_nova_viz.tpt_nova_viz_native"
+features = ["pyo3/extension-module"]
