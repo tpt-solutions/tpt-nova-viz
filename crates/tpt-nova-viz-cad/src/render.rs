@@ -119,12 +119,12 @@ pub fn render_model(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tpt_nova_viz_core::{Color, DMat4, Mat4, Vec3};
+    use tpt_nova_viz_core::{Color, Mat4, Vec3};
 
     fn view_at(eye: DVec3, target: DVec3, size: u32) -> ViewParams {
         let fov = 30f64.to_radians();
-        let proj = DMat4::perspective_rh(fov, 1.0, 0.1, 100.0);
-        let view = DMat4::look_at_rh(eye, target, DVec3::Y);
+        let proj = tpt_nova_viz_core::compat::perspective_rh(fov, 1.0, 0.1, 100.0);
+        let view = tpt_nova_viz_core::compat::look_at_rh(eye, target, DVec3::Y);
         ViewParams {
             eye,
             view_proj: proj * view,
