@@ -242,7 +242,7 @@ Goal: `cargo deny check licenses` passes with Apache-2.0 allowed only alongside 
   - [x] M4.1 Port the GPU consumers of `GpuRenderer` in annotate, cad and pointcloud (`render_system_gpu`, `render_scene_gpu`, `render_scene.rs`, `gpu_scene.rs`, `scene.rs`) to `SoftRenderer`. Their scene types already match.
   - [ ] M4.2 Port the viewer's GPU tests (`scene::tests::demo_scene_draws_points_on_the_gpu`, `phantom_draws_on_the_gpu`) and the `render_volume` use in `scene.rs`. Goes with M5.
   - [ ] M4.3 `capture_target_system` and `tpt-nova-viz-volume`'s GPU wrappers (`render_dvr_gpu`, `upload_volume`, `render_dvr_uploaded*`) have no CPU caller left once M5 lands. Delete them then.
-  - [ ] M4.4 `tpt-nova-viz-pointcloud/benches/scale.rs` still builds a `GpuRenderer`. Port it, so the benchmark measures the path the viewer uses.
+  - [x] M4.4 `tpt-nova-viz-pointcloud/benches/scale.rs` ported to `SoftRenderer`. It draws the same per-frame budgeted scene the viewer uses; the GPU cache mode and its stats are gone (M2). The `tpt-nova-viz-render` dev-dependency is removed.
 - [ ] M5. UI: replace egui with our own immediate-mode UI on `tpt-window` (windowing and input). **Decided (recommended): our own immediate-mode UI on `tpt-window`, with text from our own bitmap font.** `ab_glyph` is Apache-only, and a bitmap font avoids a font dependency. Tasks:
   - [ ] M5.1 Window and event loop on `tpt-window` (`new_event_loop`, `poll_events`), with a surface that accepts our RGBA frame. Check the facade on all three platforms.
   - [ ] M5.2 Immediate-mode widgets we use today: slider, colour picker, transfer-function editor, buttons, file dialog (`rfd` is also an Apache-only candidate, check it).

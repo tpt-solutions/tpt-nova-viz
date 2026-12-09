@@ -1,17 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Scale run: generates a terrain file, partitions it out of core, streams it through the
-//! ECS systems and times GPU frames along a camera orbit.
+//! ECS systems and times CPU frames along a camera orbit.
 //!
-//! Needs the `render` feature. Without a GPU adapter the partition and streaming timings are
-//! still printed and the frame timings are skipped. Run with
+//! Needs the `render` feature. Run with
 //! `cargo bench -p tpt-nova-viz-pointcloud --features render --bench scale`.
 //!
 //! Environment:
 //! - `TPT_SCALE_POINTS`: points to generate (default 10,000,000).
 //! - `TPT_SCALE_FRAMES`: frames on the camera orbit (default 120).
 //! - `TPT_SCALE_DIR`: working directory (default: a folder in the system temp directory).
-//! - `TPT_SCALE_CACHE_MB`: GPU budget for cached point chunks (default 1024).
 //! - `TPT_SCALE_KEEP`: set to keep the working directory afterwards.
+//!
+//! Each frame rebuilds and draws its points on the CPU, capped at `POINT_BUDGET` points. There is
+//! no point cache (TODO M2), so the timings are for the same path the viewer uses.
 //!
 //! Timings are wall-clock on the current machine. The point count of a real LiDAR scan is a
 //! parameter here, not a claim about any particular dataset.
@@ -22,11 +23,11 @@ use std::time::Instant;
 use tpt_nova_ecs::World;
 use tpt_nova_viz_core::{Color, DVec3, ViewParams};
 use tpt_nova_viz_pointcloud::{
-    partition_file, pointcloud_chunks, pointcloud_cleanup_system, pointcloud_lod_system,
-    pointcloud_scene_with_budget, pointcloud_stream_system, ChunkStreamer, ColorMode, LodSettings,
-    PartitionOptions, PointCloud, PointCloudSource,
+    partition_file, pointcloud_cleanup_system, pointcloud_lod_system, pointcloud_scene_with_budget,
+    pointcloud_stream_system, ChunkStreamer, ColorMode, LodSettings, PartitionOptions, PointCloud,
+    PointCloudSource,
 };
-use tpt_nova_viz_render::{ChunkKey, GpuRenderer, Scene, ScenePoint};
+use tpt_nova_viz_soft::SoftRenderer;
 
 const BACKGROUND: [u8; 4] = [16, 16, 24, 255];
 const WIDTH: u32 = 1280;
@@ -34,7 +35,7 @@ const HEIGHT: u32 = 720;
 /// Points the streamer may keep in memory at once.
 const RESIDENT_POINT_BUDGET: usize = 8_000_000;
 /// Points drawn in one frame.
-const GPU_POINT_BUDGET: usize = 4_000_000;
+const POINT_BUDGET: usize = 4_000_000;
 /// Frames dropped from the start of the orbit, so first-use costs are not counted.
 const WARM_UP_FRAMES: usize = 5;
 
@@ -145,19 +146,9 @@ fn main() {
     world.add_resource(streamer);
     println!("build     octrees for all buckets, {:.2?}", t.elapsed());
 
-    // 3. GPU frames along an orbit over the terrain.
-    let mut renderer = match GpuRenderer::new() {
-        Ok(r) => r,
-        Err(e) => {
-            println!("frames    skipped: no GPU adapter ({e})");
-            finish(&dir);
-            return;
-        }
-    };
-    println!("adapter   {}", renderer.adapter_name());
-    let cache_mb = env_usize("TPT_SCALE_CACHE_MB", 1024);
-    renderer.set_point_budget(cache_mb as u64 * 1024 * 1024);
-    println!("cache     GPU point cache budget {cache_mb} MiB");
+    // 3. CPU frames along an orbit over the terrain.
+    let renderer = SoftRenderer::new();
+    println!("renderer  CPU (tpt-nova-viz-soft), {WIDTH}x{HEIGHT}");
 
     let bounds = partition.bounds;
     let orbit = Orbit {
@@ -165,25 +156,9 @@ fn main() {
         radius: 0.6 * bounds.diagonal().max(1.0),
         frames,
     };
-    for mode in [Mode::Immediate, Mode::Cached] {
-        let stats = run_orbit(&mut world, &mut renderer, &orbit, mode);
-        stats.print(mode);
-        let cache = renderer.cache_stats();
-        println!(
-            "          GPU cache: {} chunks, {:.0} MB resident",
-            cache.chunks,
-            cache.bytes as f64 / 1e6
-        );
-    }
+    let stats = run_orbit(&mut world, &renderer, &orbit);
+    stats.print();
     finish(&dir);
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    /// Points are rebuilt and uploaded every frame, capped at `GPU_POINT_BUDGET`.
-    Immediate,
-    /// Each node's points are a cached GPU chunk; no per-frame point cap.
-    Cached,
 }
 
 struct Orbit {
@@ -204,15 +179,11 @@ struct OrbitStats {
 }
 
 impl OrbitStats {
-    fn print(&self, mode: Mode) {
-        let label = match mode {
-            Mode::Immediate => "immediate",
-            Mode::Cached => "cached",
-        };
+    fn print(&self) {
         let measured = self.frame_ms.len().max(1) as f64;
         let median_frame = median(self.frame_ms.clone());
         println!(
-            "frames {label:<10} {} at {WIDTH}x{HEIGHT}: median {:.2} ms ({:.1} FPS), p95 {:.2} ms, mean {:.2} ms",
+            "frames    {} at {WIDTH}x{HEIGHT}: median {:.2} ms ({:.1} FPS), p95 {:.2} ms, mean {:.2} ms",
             self.frame_ms.len(),
             median_frame,
             1000.0 / median_frame,
@@ -220,7 +191,7 @@ impl OrbitStats {
             self.frame_ms.iter().sum::<f64>() / measured,
         );
         println!(
-            "          per frame: LOD {:.2} ms, stream {:.2} ms, scene/chunks {:.2} ms, GPU+readback {:.2} ms",
+            "          per frame: LOD {:.2} ms, stream {:.2} ms, scene {:.2} ms, render {:.2} ms",
             self.lod_ms / measured,
             self.stream_ms / measured,
             self.scene_ms / measured,
@@ -235,12 +206,7 @@ impl OrbitStats {
 }
 
 /// Runs the orbit, timing each stage. The first `WARM_UP_FRAMES` frames are not recorded.
-fn run_orbit(
-    world: &mut World,
-    renderer: &mut GpuRenderer,
-    orbit: &Orbit,
-    mode: Mode,
-) -> OrbitStats {
+fn run_orbit(world: &mut World, renderer: &SoftRenderer, orbit: &Orbit) -> OrbitStats {
     let mut stats = OrbitStats::default();
     let fov = 60f64.to_radians();
     for f in 0..orbit.frames {
@@ -261,10 +227,6 @@ fn run_orbit(
             viewport_height_px: HEIGHT as f32,
         };
         world.add_resource(view);
-        let background = Scene {
-            background: BACKGROUND,
-            ..Default::default()
-        };
 
         let t0 = Instant::now();
         pointcloud_lod_system(world);
@@ -272,28 +234,13 @@ fn run_orbit(
         pointcloud_stream_system(world);
         pointcloud_cleanup_system(world);
         let t2 = Instant::now();
-        let (drawn, t3, t4) = match mode {
-            Mode::Immediate => {
-                let scene = pointcloud_scene_with_budget(world, BACKGROUND, GPU_POINT_BUDGET);
-                let drawn = scene.points.len();
-                let t3 = Instant::now();
-                renderer
-                    .render(&scene, &view, WIDTH, HEIGHT)
-                    .expect("render frame");
-                (drawn, t3, Instant::now())
-            }
-            Mode::Cached => {
-                let chunks = pointcloud_chunks(world);
-                let drawn: usize = chunks.iter().map(|(_, p)| p.len()).sum();
-                let refs: Vec<(ChunkKey, &[ScenePoint])> =
-                    chunks.iter().map(|(k, p)| (*k, p.as_slice())).collect();
-                let t3 = Instant::now();
-                renderer
-                    .render_with_chunks(&background, &refs, &view, WIDTH, HEIGHT)
-                    .expect("render frame");
-                (drawn, t3, Instant::now())
-            }
-        };
+        let scene = pointcloud_scene_with_budget(world, BACKGROUND, POINT_BUDGET);
+        let drawn = scene.points.len();
+        let t3 = Instant::now();
+        let _image = renderer
+            .render(&scene, &view, WIDTH, HEIGHT)
+            .expect("render frame");
+        let t4 = Instant::now();
 
         if f >= WARM_UP_FRAMES {
             stats.frame_ms.push((t4 - t0).as_secs_f64() * 1e3);

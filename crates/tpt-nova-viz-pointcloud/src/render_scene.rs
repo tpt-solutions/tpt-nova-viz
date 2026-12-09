@@ -361,7 +361,7 @@ mod tests {
 
     #[test]
     fn a_wall_in_front_hides_nodes_and_a_wall_behind_hides_none() {
-        use tpt_nova_viz_render::SceneTriangle;
+        use tpt_nova_viz_soft::SceneTriangle;
         let (mut world, _) = world_with_cloud("occlusion", 1.0);
         let view = *world.resource::<ViewParams>().expect("view");
         pointcloud_lod_system(&mut world);

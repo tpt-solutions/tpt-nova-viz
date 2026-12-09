@@ -30,7 +30,3 @@ harness = false
 name = "scale"
 harness = false
 required-features = ["render"]
-
-[dev-dependencies]
-# Used by benches/scale.rs only; M4.4 ports it to tpt-nova-viz-soft and removes this line.
-tpt-nova-viz-render.workspace = true
