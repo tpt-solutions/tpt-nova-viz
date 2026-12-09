@@ -2883,6 +2883,7 @@ dependencies = [
  "glam 0.34.3",
  "pollster 0.3.0",
  "tpt-nova-viz-core",
+ "tpt-nova-viz-soft",
  "wgpu",
 ]
 
