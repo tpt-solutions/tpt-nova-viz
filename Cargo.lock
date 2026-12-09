@@ -2590,8 +2590,7 @@ dependencies = [
 [[package]]
 name = "target-lexicon"
 version = "0.13.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8c447be3a2abfa84b2d91680c56600bd6b2873866de27b36ec911be705e291da"
+source = "git+https://github.com/tpt-solutions/target-lexicon-mit?rev=297f442a451c1406252bb428702eecc5be596473#297f442a451c1406252bb428702eecc5be596473"
 
 [[package]]
 name = "termcolor"

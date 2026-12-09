@@ -25,7 +25,8 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 
 ## [x] Phase 0b: Licensing and Dependency Policy
 - [x] `deny.toml`: allow MIT, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, BSL-1.0. Apache-2.0 is not allowed on its own, so Apache-only dependencies are rejected (dual `MIT OR Apache-2.0` crates pass via MIT).
-- [ ] Resolve the Apache-only dependencies the ban rejects: codespan-reporting, dpi, gethostname, gl_generator, glutin_wgl_sys, khronos_api, laz, self_cell, spirv, target-lexicon, unicode-general-category, winit. `cargo deny check licenses` fails until they are removed, replaced or excepted.
+- [x] `target-lexicon` (Apache-only) replaced by the MIT fork `tpt-solutions/target-lexicon-mit` via `[patch.crates-io]`. `tpt-nova-viz-python` builds.
+- [ ] Resolve the Apache-only dependencies the ban still rejects: codespan-reporting, dpi, gethostname, gl_generator, glutin_wgl_sys, khronos_api, laz, self_cell, spirv, unicode-general-category, winit. `cargo deny check licenses` fails until they are removed. Plan: option 1, a CPU software renderer and our own UI on `tpt-window` (windowing), dropping wgpu, egui and winit. `tpt-window`'s default facade tree is MIT/Apache-dual on Windows, Linux and macOS.
 - [x] `deny.toml`: deny GPL-*, AGPL-*, LGPL-*, MPL-*, SSPL. (Anything outside the allow-list is rejected.)
 - [x] `cargo-deny` runs in CI (licenses, bans, advisories, sources). (Passes locally. Not run on GitHub yet.)
 - [x] Add `license = "MIT OR Apache-2.0"` to every crate manifest.

@@ -58,3 +58,7 @@ egui = "0.38"
 egui-winit = { version = "0.38", default-features = false, features = ["clipboard", "links", "x11", "wayland"] }
 egui-wgpu = "0.38"
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
+
+# MIT-licensed, API-compatible target-lexicon 0.13 (Apache-2.0 alone is banned in deny.toml).
+[patch.crates-io]
+target-lexicon = { git = "https://github.com/tpt-solutions/target-lexicon-mit", rev = "297f442a451c1406252bb428702eecc5be596473" }
