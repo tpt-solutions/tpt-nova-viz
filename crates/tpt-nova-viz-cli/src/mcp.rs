@@ -80,7 +80,7 @@ fn tool_list() -> Value {
     json!([
         {
             "name": "info",
-            "description": "Describe a point cloud (LAS, LAZ, PTS, XYZ, E57), CAD model (OBJ, STL, glTF, GLB, STEP, IFC), volume (NRRD) or DICOM folder: counts, bounds, spacing.",
+            "description": "Describe a point cloud (LAS, PTS, XYZ, E57), CAD model (OBJ, STL, glTF, GLB, STEP, IFC), volume (NRRD) or DICOM folder: counts, bounds, spacing.",
             "inputSchema": {
                 "type": "object",
                 "properties": { "path": { "type": "string", "description": "File or DICOM folder." } },

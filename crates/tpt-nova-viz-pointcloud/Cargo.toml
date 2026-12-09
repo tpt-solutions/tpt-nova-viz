@@ -19,7 +19,6 @@ tpt-nova-viz-core.workspace = true
 tpt-nova-viz-soft = { workspace = true, optional = true }
 tpt-nova-ecs.workspace = true
 tpt-nova-drivers.workspace = true
-laz.workspace = true
 e57.workspace = true
 
 [[bench]]

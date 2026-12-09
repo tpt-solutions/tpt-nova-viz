@@ -9,7 +9,6 @@ All notable changes to `tpt-nova-viz-pointcloud` are documented here. The format
 ### Added
 - `PointCloud`, `PointCloudSource`, `PointCloudFormat` and `ColorMode` components.
 - LAS 1.2 and 1.4 loader for uncompressed point formats 0–3, with `parse_las_header`.
-- LAZ (LASzip-compressed LAS) through the `laz` crate, buffered in memory.
 - E57 (ASTM E2807) through `load_file`, decoded with the `e57` crate. Only valid Cartesian
   points are kept.
 - PTS and XYZ text loader (`AsciiLoader`).
@@ -48,7 +47,7 @@ All notable changes to `tpt-nova-viz-pointcloud` are documented here. The format
   builds produce the same tree.
 
 ### Not yet included
-- LAS point formats 6–10, and LAZ or E57 colour and extra-byte fields beyond RGB and intensity.
-- Streaming LAZ and E57. Both are read in memory.
+- LAS point formats 6–10, and E57 colour and extra-byte fields beyond RGB and intensity.
+- LAZ decoding (TODO M6). Streaming E57 (it is read in memory).
 - Splitting an over-full bucket in `partition_file`.
 - Textured or anti-aliased point sprites.

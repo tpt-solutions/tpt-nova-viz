@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Point cloud loading, octree level-of-detail and streaming for tpt-nova-viz.
 //!
-//! Supported on the CPU side today: LAS 1.2/1.4 (point formats 0–3, uncompressed),
+//! Supported on the CPU side today: LAS 1.2/1.4 (point formats 0–3, uncompressed; LAZ is
+//! rejected with `Unsupported`, TODO M6),
 //! PTS and XYZ text files, a generated grid source, octree and k-d tree chunking,
 //! screen-error LOD selection with frustum culling, a disk-backed chunk store for
-//! node-by-node reads, colour mapping, the `pointcloud_*` systems, LAZ (LASzip-compressed
-//! LAS, via the `laz` crate) and E57 (via the `e57` crate, path-based through [`load_file`]).
+//! node-by-node reads, colour mapping, the `pointcloud_*` systems and E57 (via the `e57` crate,
+//! path-based through [`load_file`]).
 //! Streaming pages node points in from the chunk store and releases them on eviction, so the
-//! resident point budget bounds memory. GPU point rendering lives in `tpt-nova-viz-render`.
+//! resident point budget bounds memory. CPU point rendering lives in `tpt-nova-viz-soft`.
 //! [`partition_file`] handles inputs larger than RAM: it streams the file into grid buckets on
 //! disk, then builds one bucket's octree at a time with [`Partition::states`].
 
@@ -36,7 +37,7 @@ pub use generator::{GridGenerator, PointGenerator};
 pub use kdtree::KdTree;
 pub use loader::{
     load_file, load_points, loader_for, parse_las_header, select_strategy, AsciiLoader, LasHeader,
-    LasLoader, LoadStrategy, PointLoader,
+    LasLoader, LoadStrategy, PointLoader, LAZ_UNSUPPORTED,
 };
 pub use loader_driver::{loader_mode_for_size, LoaderMode, PointCloudLoaderDriver};
 pub use octree::{LodSelection, LodSettings, Octree, OctreeIndex, OctreeNode};

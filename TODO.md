@@ -247,11 +247,11 @@ Goal: `cargo deny check licenses` passes with Apache-2.0 allowed only alongside 
   - [ ] M5.1 Window and event loop on `tpt-window` (`new_event_loop`, `poll_events`), with a surface that accepts our RGBA frame. Check the facade on all three platforms.
   - [ ] M5.2 Immediate-mode widgets we use today: slider, colour picker, transfer-function editor, buttons, file dialog (`rfd` is also an Apache-only candidate, check it).
   - [ ] M5.3 Bitmap font data for the glyph atlas, generated and licensed in-house. Feeds `ScreenGlyph` in `tpt-nova-viz-soft`.
-- [ ] M6. Point-cloud input. **Decided (recommended): LAS only, read by our own reader. LAZ is dropped for now.** A LAZ decoder is a large job, and LAS covers uncompressed clouds. Tasks:
-  - [ ] M6.1 Write the LAS reader (`tpt-nova-viz-pointcloud`) without `laz`. Keep the existing LAS tests.
-  - [ ] M6.2 Remove `laz` from the point-cloud loader and its test helper (`build_laz`, `laz_round_trip_matches_uncompressed_points`). Reject `.laz` with a clear `Unsupported` error, and update the CLI's supported-format message.
-  - [ ] M6.3 Record in `docs/` that LAZ input needs a conversion to LAS first, and that a LAZ decoder is the follow-up if users need it.
-- [ ] M7. Remove `tpt-nova-viz-render`, `wgpu`, `egui*`, `winit`, `pollster`, `bytemuck` and the `gpu-test` CI job. Re-run `cargo deny check licenses` with Apache-2.0 out of the allow list.
+- [x] M6. Point-cloud input. **Decided (recommended): LAS only, read by our own reader. LAZ is dropped for now.** A LAZ decoder is a large job, and LAS covers uncompressed clouds. Done: `laz` is removed from the workspace. `.laz` files and LASzip-flagged LAS headers return `Unsupported` with the message in `LAZ_UNSUPPORTED`. Tasks:
+  - [x] M6.1 Write the LAS reader (`tpt-nova-viz-pointcloud`) without `laz`. Keep the existing LAS tests.
+  - [x] M6.2 Remove `laz` from the point-cloud loader and its test helper (`build_laz`, `laz_round_trip_matches_uncompressed_points`). Reject `.laz` with a clear `Unsupported` error, and update the CLI's supported-format message.
+  - [x] M6.3 Recorded in `docs/point-cloud-input.md`: LAZ needs a conversion to LAS first, and a LAZ decoder is the follow-up.
+- [ ] M7. Remove `tpt-nova-viz-render`, `wgpu`, `egui*`, `winit`, `pollster`, `bytemuck` and the `gpu-test` CI job. Re-run `cargo deny check licenses` with Apache-2.0 out of the allow list. After M6, the remaining rejects are: codespan-reporting, dpi, gethostname, gl_generator, glutin_wgl_sys, khronos_api, self_cell, spirv, unicode-general-category, and the GPU/UI stack (egui, epaint, naga, wgpu, winit). `arboard` and `x11rb` are also rejected now; they come in with egui and winit, so they should drop with M7.
 - [ ] M8. Decide where `tpt-raster` (dual MIT/Apache, `no_std`) fits: 2D overlays, vector text paths and image resampling for export. It needs an `allow-git` entry in `deny.toml` if it is used.
 
 Decision log:

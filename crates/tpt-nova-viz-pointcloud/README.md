@@ -5,7 +5,7 @@ Point cloud loading, spatial chunking, level-of-detail selection and streaming f
 ## Formats
 
 - **LAS** 1.2 and 1.4, point formats 0–3 (`LasLoader`, `parse_las_header`).
-- **LAZ** (LASzip-compressed LAS) through the same reader, decoded with the `laz` crate. Compressed data is buffered in memory because LASzip needs to seek to its chunk table.
+- **LAZ** (LASzip-compressed LAS) is not decoded. `load_file` returns `Unsupported` with a hint to convert to LAS first.
 - **E57** (ASTM E2807) through `load_file`, which takes a path, decoded with the `e57` crate. Only valid Cartesian points are kept.
 - **PTS** and **XYZ** text (`AsciiLoader`).
 
@@ -39,8 +39,8 @@ Both produce the same node layout and use the same screen-space-error selection 
 
 ## Not yet implemented
 
-- LAS point formats 6–10, and LAZ/E57 colour and extra-byte fields beyond RGB and intensity.
-- Streaming LAZ (it is buffered, not streamed) and streaming E57 (it is read in memory).
+- LAS point formats 6–10, and E57 colour and extra-byte fields beyond RGB and intensity.
+- LAZ decoding (TODO M6). Streaming E57 (it is read in memory).
 - Splitting an over-full bucket in `partition_file`. A bucket must fit in memory when it is built.
 - Occlusion is conservative: `OcclusionMap` (in `tpt-nova-viz-core`) stores a depth per grid cell, so a node is culled only when it is certainly behind solid geometry.
 - Textured or anti-aliased point sprites. Sprites are round and flat-coloured.
