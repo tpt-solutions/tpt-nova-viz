@@ -6,6 +6,31 @@ All notable changes to `tpt-nova-viz-pointcloud` are documented here. The format
 
 ## [Unreleased]
 
+## [0.1.0](https://github.com/tpt-solutions/tpt-nova-viz/releases/tag/tpt-nova-viz-pointcloud-v0.1.0) - 2026-12-09
+
+### Other
+
+- Use compat projections in pointcloud crate
+- Update READMEs and changelogs to the current GPU, streaming and viewer state
+- Wire annotate, CAD, pointcloud, and measure to GPU render systems
+- Build octrees out of core with capped internal chunks
+- Write chunks in hash order so loads do not sort
+- Hash each point once when sorting chunks, and decode only kept points
+- Refine LOD only within the streaming point budget
+- Thin distant nodes to their screen size and add a scale benchmark
+- Test the k-d tree cross-fade and correct its TODO note
+- Hide labels whose anchor is behind solid geometry
+- Make missing GPU adapters visible in GPU tests
+- Cull point-cloud nodes hidden by solid geometry
+- Keep point chunks on the GPU between frames under a byte budget
+- Cap points per frame in the scene builder
+- Cross-fade LOD levels across the transition band
+- Build GPU render scenes from streamed point clouds
+- Partition point files into grid buckets for out-of-core builds
+- Page point cloud nodes from the chunk store; round point sprites
+- Add GPU render crate, LAZ and E57 loaders, and volume isosurfaces
+- Add tpt-nova-viz workspace crates, schemas, and project config
+
 ### Added
 - `PointCloud`, `PointCloudSource`, `PointCloudFormat` and `ColorMode` components.
 - LAS 1.2 and 1.4 loader for uncompressed point formats 0–3, with `parse_las_header`.

@@ -6,6 +6,15 @@ All notable changes to `tpt-nova-viz-camera` are documented here. The format is 
 
 ## [Unreleased]
 
+## [0.1.0](https://github.com/tpt-solutions/tpt-nova-viz/releases/tag/tpt-nova-viz-camera-v0.1.0) - 2026-12-09
+
+### Other
+
+- Use compat projections in camera crate
+- Check millimetre pans at 1000 km and the f32 rebase in software
+- Add GPU render crate, LAZ and E57 loaders, and volume isosurfaces
+- Add tpt-nova-viz workspace crates, schemas, and project config
+
 ### Added
 - `VizCamera` and `VizCameraMode` (orbit, fly, walk) with `f64` state. Angles are radians
   and the world is Y-up.

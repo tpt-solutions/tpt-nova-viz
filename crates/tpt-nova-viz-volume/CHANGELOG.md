@@ -6,6 +6,22 @@ All notable changes to `tpt-nova-viz-volume` are documented here. The format is 
 
 ## [Unreleased]
 
+## [0.1.0](https://github.com/tpt-solutions/tpt-nova-viz/releases/tag/tpt-nova-viz-volume-v0.1.0) - 2026-12-09
+
+### Other
+
+- Update READMEs and changelogs to the current GPU, streaming and viewer state
+- Wire annotate, CAD, pointcloud, and measure to GPU render systems
+- Upload volume entities to the GPU once with an ECS system
+- Stack DICOM slices by position along the slice normal
+- Load a DICOM folder into the viewer
+- Show a GPU volume in the viewer with window and level controls
+- Upload GPU volumes once and render them from many views
+- Make missing GPU adapters visible in GPU tests
+- Add GPU volume rendering, point sprites, measurement arcs and TF editing
+- Add GPU render crate, LAZ and E57 loaders, and volume isosurfaces
+- Add tpt-nova-viz workspace crates, schemas, and project config
+
 ### Added
 - `VolumeData`, `VolumeDataSource`, `VolumeFormat`, `TransferFunction` and
   `TransferControlPoint` components.

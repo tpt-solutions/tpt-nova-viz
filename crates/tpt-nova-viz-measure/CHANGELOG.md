@@ -6,6 +6,20 @@ All notable changes to `tpt-nova-viz-measure` are documented here. The format is
 
 ## [Unreleased]
 
+## [0.1.0](https://github.com/tpt-solutions/tpt-nova-viz/releases/tag/tpt-nova-viz-measure-v0.1.0) - 2026-12-09
+
+### Other
+
+- Use compat projections in measure crate
+- Add assembly diff, measurement history, PDF images and sample data
+- Update READMEs and changelogs to the current GPU, streaming and viewer state
+- Wire annotate, CAD, pointcloud, and measure to GPU render systems
+- Cache rasterised label text for measurement values
+- Draw measurement values as text above their span
+- Add GPU volume rendering, point sprites, measurement arcs and TF editing
+- Add GPU render crate, LAZ and E57 loaders, and volume isosurfaces
+- Add tpt-nova-viz workspace crates, schemas, and project config
+
 ### Added
 - `Measurement`, `MeasurementKind` (distance, angle, area, volume, radius, diameter),
   `MeasurementUnit` and `MeasurementTool`.
