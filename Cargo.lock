@@ -814,6 +814,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "glam"
+version = "0.34.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "627003914c6057c9c8f0832ee4f870b5a4f599d0cfa83f4072675114860cd0ff"
+dependencies = [
+ "serde_core",
+]
+
+[[package]]
 name = "glifo"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2743,7 +2752,7 @@ name = "tpt-nova-ecs"
 version = "0.1.0"
 source = "git+https://github.com/tpt-solutions/tpt-nova.git?rev=2ff71ab973ec20d17402c193d1d1962ac27e29e6#2ff71ab973ec20d17402c193d1d1962ac27e29e6"
 dependencies = [
- "glam",
+ "glam 0.29.3",
  "serde",
 ]
 
@@ -2815,7 +2824,7 @@ dependencies = [
 name = "tpt-nova-viz-core"
 version = "0.1.0"
 dependencies = [
- "glam",
+ "glam 0.34.3",
 ]
 
 [[package]]
@@ -2872,7 +2881,7 @@ name = "tpt-nova-viz-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
- "glam",
+ "glam 0.34.3",
  "pollster 0.3.0",
  "tpt-nova-viz-core",
  "wgpu",
