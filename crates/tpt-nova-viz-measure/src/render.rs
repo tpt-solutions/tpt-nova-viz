@@ -182,7 +182,7 @@ mod tests {
     use tpt_nova_viz_core::{DMat4, DVec3};
 
     fn ortho() -> DMat4 {
-        DMat4::orthographic_rh(0.0, 10.0, 0.0, 10.0, -1.0, 1.0)
+        tpt_nova_viz_core::compat::orthographic_rh(0.0, 10.0, 0.0, 10.0, -1.0, 1.0)
     }
 
     fn count_set(img: &RgbaImage) -> usize {
@@ -328,7 +328,7 @@ mod tests {
             MeasurementUnit::Meters,
             vec![DVec3::new(16.0, 32.0, 0.0), DVec3::new(48.0, 32.0, 0.0)],
         );
-        let ortho = DMat4::orthographic_rh(0.0, 64.0, 0.0, 64.0, -1.0, 1.0);
+        let ortho = tpt_nova_viz_core::compat::orthographic_rh(0.0, 64.0, 0.0, 64.0, -1.0, 1.0);
         let mut img = RgbaImage::new(64, 64);
         let drawn = render_measurement_label(
             &mut img,
@@ -359,7 +359,7 @@ mod tests {
             vec![DVec3::new(16.0, 32.0, 0.0), DVec3::new(48.0, 32.0, 0.0)],
         );
         m.visible = false;
-        let ortho = DMat4::orthographic_rh(0.0, 64.0, 0.0, 64.0, -1.0, 1.0);
+        let ortho = tpt_nova_viz_core::compat::orthographic_rh(0.0, 64.0, 0.0, 64.0, -1.0, 1.0);
         let mut img = RgbaImage::new(64, 64);
         let drawn = render_measurement_label(
             &mut img,
@@ -381,8 +381,9 @@ mod tests {
     fn label_behind_solid_geometry_is_skipped() {
         use tpt_nova_viz_core::{OcclusionMap, ViewParams};
         let eye = DVec3::new(0.0, 0.0, 10.0);
-        let view_proj = DMat4::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e4)
-            * DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
+        let view_proj =
+            tpt_nova_viz_core::compat::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e4)
+                * tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
         let view = ViewParams {
             eye,
             view_proj,

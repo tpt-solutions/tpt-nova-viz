@@ -10,8 +10,8 @@ use tpt_nova_viz_measure::{
 const YELLOW: [u8; 4] = [255, 230, 20, 255];
 
 fn view_proj() -> DMat4 {
-    DMat4::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e3)
-        * DMat4::look_at_rh(DVec3::new(0.0, 0.0, 6.0), DVec3::ZERO, DVec3::Y)
+    tpt_nova_viz_core::compat::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e3)
+        * tpt_nova_viz_core::compat::look_at_rh(DVec3::new(0.0, 0.0, 6.0), DVec3::ZERO, DVec3::Y)
 }
 
 fn distance(visible: bool) -> Measurement {
