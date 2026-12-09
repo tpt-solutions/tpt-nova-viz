@@ -2,7 +2,7 @@
 
 License: `MIT OR Apache-2.0` · Owner: TPT Solutions · Spec: [spec.txt](spec.txt) (Draft v0.1)
 
-> Deviations from spec.txt: dual license (spec says MIT only); Apache-2.0 deps allowed; ffmpeg stays an external process only; tpt-nova range is `>=0.1.0,<0.2.0` (spec says `>=0.4.0,<0.6.0`); math uses `glam` (f64 `DVec3`/`DMat4`/`DQuat` for precision, f32 for GPU-facing data) instead of `tpt-math`; `tpt-nova-render` is not a dependency; chrono was replaced by `time` 0.3 (RUSTSEC unmaintained advisory); an extra `tpt-nova-viz-core` crate holds the shared types; isosurfaces use marching tetrahedra rather than marching cubes (no lookup tables); spatial LOD uses octree and k-d trees; STEP and IFC are read at mesh level, not as B-rep; LAZ and E57 use the `laz` and `e57` crates rather than hand-written codecs.
+> Deviations from spec.txt: dual license (spec says MIT only); Apache-2.0 only as an alternative to MIT (Apache-only deps banned in `deny.toml`); ffmpeg stays an external process only; tpt-nova range is `>=0.1.0,<0.2.0` (spec says `>=0.4.0,<0.6.0`); math uses `glam` (f64 `DVec3`/`DMat4`/`DQuat` for precision, f32 for GPU-facing data) instead of `tpt-math`; `tpt-nova-render` is not a dependency; chrono was replaced by `time` 0.3 (RUSTSEC unmaintained advisory); an extra `tpt-nova-viz-core` crate holds the shared types; isosurfaces use marching tetrahedra rather than marching cubes (no lookup tables); spatial LOD uses octree and k-d trees; STEP and IFC are read at mesh level, not as B-rep; LAZ and E57 use the `laz` and `e57` crates rather than hand-written codecs.
 
 Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need a GPU, a window, real datasets, or B-rep kernels stay `[ ]` with a note saying why. Where an item's name says "system" or "driver" but the code provides a CPU function or trait, the note says so.
 
@@ -24,7 +24,8 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] `CONTRIBUTING.md` (issues-only contribution policy). (`CODE_OF_CONDUCT.md` and `SECURITY.md` were removed on request.)
 
 ## [x] Phase 0b: Licensing and Dependency Policy
-- [x] `deny.toml`: allow MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, BSL-1.0.
+- [x] `deny.toml`: allow MIT, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, BSL-1.0. Apache-2.0 is not allowed on its own, so Apache-only dependencies are rejected (dual `MIT OR Apache-2.0` crates pass via MIT).
+- [ ] Resolve the Apache-only dependencies the ban rejects: codespan-reporting, dpi, gethostname, gl_generator, glutin_wgl_sys, khronos_api, laz, self_cell, spirv, target-lexicon, unicode-general-category, winit. `cargo deny check licenses` fails until they are removed, replaced or excepted.
 - [x] `deny.toml`: deny GPL-*, AGPL-*, LGPL-*, MPL-*, SSPL. (Anything outside the allow-list is rejected.)
 - [x] `cargo-deny` runs in CI (licenses, bans, advisories, sources). (Passes locally. Not run on GitHub yet.)
 - [x] Add `license = "MIT OR Apache-2.0"` to every crate manifest.
