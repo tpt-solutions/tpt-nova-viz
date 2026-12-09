@@ -6,7 +6,7 @@
 //! are only comparable with runs on the same hardware, build profile and load.
 use std::hint::black_box;
 use std::time::Instant;
-use tpt_nova_viz_core::{DMat4, DVec3, ViewParams};
+use tpt_nova_viz_core::{DVec3, ViewParams};
 use tpt_nova_viz_pointcloud::{KdTree, LodSettings, Octree, Point};
 
 fn scatter(n: usize) -> Vec<Point> {
@@ -57,8 +57,8 @@ fn main() {
     let fov = 60f64.to_radians();
     let view = ViewParams {
         eye,
-        view_proj: DMat4::perspective_rh(fov, 16.0 / 9.0, 0.1, 1e5)
-            * DMat4::look_at_rh(eye, DVec3::new(500.0, 500.0, 50.0), DVec3::Z),
+        view_proj: tpt_nova_viz_core::compat::perspective_rh(fov, 16.0 / 9.0, 0.1, 1e5)
+            * tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::new(500.0, 500.0, 50.0), DVec3::Z),
         fov_y: fov,
         viewport_height_px: 1080.0,
     };

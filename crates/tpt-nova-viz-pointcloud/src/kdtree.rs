@@ -116,7 +116,7 @@ fn build_node(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tpt_nova_viz_core::{DMat4, DVec3};
+    use tpt_nova_viz_core::DVec3;
 
     /// Deterministic pseudo-random points in a cube of half-width 10.
     fn scatter(n: usize) -> Vec<Point> {
@@ -191,8 +191,8 @@ mod tests {
     }
 
     fn view_from(eye: DVec3, target: DVec3) -> ViewParams {
-        let proj = DMat4::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e4);
-        let view = DMat4::look_at_rh(eye, target, DVec3::Y);
+        let proj = tpt_nova_viz_core::compat::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e4);
+        let view = tpt_nova_viz_core::compat::look_at_rh(eye, target, DVec3::Y);
         ViewParams {
             eye,
             view_proj: proj * view,

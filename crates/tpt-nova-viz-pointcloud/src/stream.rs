@@ -242,10 +242,10 @@ mod tests {
         world.add_resource(streamer);
 
         let eye = DVec3::new(0.0, 0.0, 400.0);
-        let proj = tpt_nova_viz_core::DMat4::perspective_rh_gl(60f64.to_radians(), 1.0, 0.1, 1e5);
+        let proj = tpt_nova_viz_core::compat::perspective_rh_gl(60f64.to_radians(), 1.0, 0.1, 1e5);
         world.add_resource(ViewParams {
             eye,
-            view_proj: proj * tpt_nova_viz_core::DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y),
+            view_proj: proj * tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y),
             fov_y: 60f64.to_radians(),
             viewport_height_px: 1000.0,
         });

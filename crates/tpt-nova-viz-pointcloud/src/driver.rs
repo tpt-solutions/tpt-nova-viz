@@ -53,7 +53,7 @@ impl Driver for PointCloudLodDriver {
 mod tests {
     use super::*;
     use crate::{ChunkStreamer, LodSettings, Octree, Point, StreamState};
-    use tpt_nova_viz_core::{DMat4, DVec3, ViewParams};
+    use tpt_nova_viz_core::{DVec3, ViewParams};
 
     #[test]
     fn driver_selects_nodes_for_the_current_view() {
@@ -75,8 +75,9 @@ mod tests {
         world.add_resource(streamer);
 
         let eye = DVec3::new(10.0, 10.0, 80.0);
-        let view_proj = DMat4::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e4)
-            * DMat4::look_at_rh(eye, DVec3::new(10.0, 10.0, 0.0), DVec3::Y);
+        let view_proj =
+            tpt_nova_viz_core::compat::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e4)
+                * tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::new(10.0, 10.0, 0.0), DVec3::Y);
         world.add_resource(ViewParams {
             eye,
             view_proj,

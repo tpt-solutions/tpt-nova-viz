@@ -251,8 +251,9 @@ fn run_orbit(
                 orbit.radius * angle.sin(),
                 0.25 * orbit.radius + 0.1 * orbit.radius * (3.0 * angle).sin(),
             );
-        let view_proj = DMat4::perspective_rh(fov, WIDTH as f64 / HEIGHT as f64, 1.0, 1e6)
-            * DMat4::look_at_rh(eye, orbit.centre, DVec3::Z);
+        let view_proj =
+            tpt_nova_viz_core::compat::perspective_rh(fov, WIDTH as f64 / HEIGHT as f64, 1.0, 1e6)
+                * tpt_nova_viz_core::compat::look_at_rh(eye, orbit.centre, DVec3::Z);
         let view = ViewParams {
             eye,
             view_proj,

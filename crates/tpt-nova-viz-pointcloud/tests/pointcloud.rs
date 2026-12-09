@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 use std::io::Cursor;
 use tpt_nova_ecs::World;
-use tpt_nova_viz_core::{Aabb, Color, DMat4, DVec3, ViewParams};
+use tpt_nova_viz_core::{Aabb, Color, DVec3, ViewParams};
 use tpt_nova_viz_pointcloud::*;
 
 /// Builds a LAS 1.2 (or 1.4 when `v14`) file with the given point format and records.
@@ -168,10 +168,10 @@ fn colour_modes_map_every_point() {
 
 fn view(eye: DVec3, target: DVec3) -> ViewParams {
     let fov = 60f64.to_radians();
-    let proj = DMat4::perspective_rh_gl(fov, 1.0, 0.1, 1.0e6);
+    let proj = tpt_nova_viz_core::compat::perspective_rh_gl(fov, 1.0, 0.1, 1.0e6);
     ViewParams {
         eye,
-        view_proj: proj * DMat4::look_at_rh(eye, target, DVec3::Y),
+        view_proj: proj * tpt_nova_viz_core::compat::look_at_rh(eye, target, DVec3::Y),
         fov_y: fov,
         viewport_height_px: 1080.0,
     }

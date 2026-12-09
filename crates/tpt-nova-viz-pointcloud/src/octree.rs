@@ -462,7 +462,7 @@ pub fn detail_weight(error_px: f64, threshold_px: f64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tpt_nova_viz_core::{DMat4, Frustum};
+    use tpt_nova_viz_core::Frustum;
 
     fn grid_points(n: usize) -> Vec<Point> {
         let mut v = Vec::new();
@@ -517,8 +517,13 @@ mod tests {
         let tree = Octree::build(big, 256, 12).unwrap();
         let settings = LodSettings::default();
         let view_at = |eye: DVec3| {
-            let proj = DMat4::perspective_rh_gl(60f64.to_radians(), 1.0, 0.1, 100_000.0);
-            let view = DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
+            let proj = tpt_nova_viz_core::compat::perspective_rh_gl(
+                60f64.to_radians(),
+                1.0,
+                0.1,
+                100_000.0,
+            );
+            let view = tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
             ViewParams {
                 eye,
                 view_proj: proj * view,
@@ -563,8 +568,9 @@ mod tests {
     }
 
     fn looking_at_origin(eye: DVec3) -> ViewParams {
-        let proj = DMat4::perspective_rh_gl(60f64.to_radians(), 1.0, 0.1, 100_000.0);
-        let view = DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
+        let proj =
+            tpt_nova_viz_core::compat::perspective_rh_gl(60f64.to_radians(), 1.0, 0.1, 100_000.0);
+        let view = tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
         ViewParams {
             eye,
             view_proj: proj * view,
@@ -617,8 +623,9 @@ mod tests {
     fn frustum_culls_everything_behind_the_camera() {
         let tree = Octree::build(grid_points(8), 8, 8).unwrap();
         let eye = DVec3::new(3.5, 3.5, 100.0);
-        let proj = DMat4::perspective_rh_gl(60f64.to_radians(), 1.0, 0.1, 1000.0);
-        let view = DMat4::look_at_rh(eye, eye + DVec3::Z * 10.0, DVec3::Y); // looking away
+        let proj =
+            tpt_nova_viz_core::compat::perspective_rh_gl(60f64.to_radians(), 1.0, 0.1, 1000.0);
+        let view = tpt_nova_viz_core::compat::look_at_rh(eye, eye + DVec3::Z * 10.0, DVec3::Y); // looking away
         let vp = ViewParams {
             eye,
             view_proj: proj * view,
@@ -644,8 +651,8 @@ mod tests {
         let settings = LodSettings::default();
         let view_at = |eye: DVec3| ViewParams {
             eye,
-            view_proj: DMat4::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e5)
-                * DMat4::look_at_rh(eye, DVec3::new(32.0, 32.0, 0.0), DVec3::Y),
+            view_proj: tpt_nova_viz_core::compat::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e5)
+                * tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::new(32.0, 32.0, 0.0), DVec3::Y),
             fov_y: 60f64.to_radians(),
             viewport_height_px: 800.0,
         };
