@@ -15,13 +15,13 @@ mod components;
 mod diff;
 mod explode;
 mod gltf;
-#[cfg(feature = "render")]
-mod gpu_scene;
 mod ifc;
 mod material;
 mod obj;
 mod parser;
 mod render;
+#[cfg(feature = "render")]
+mod render_scene;
 mod section;
 mod selection;
 mod step;
@@ -34,8 +34,6 @@ pub use components::{
 pub use diff::{diff_models, AssemblyDiff, DiffTolerance};
 pub use explode::{cad_explode_system, explode_offsets, CadExplode, ExplodeAnimation};
 pub use gltf::{base64_decode, parse_gltf};
-#[cfg(feature = "render")]
-pub use gpu_scene::{cad_render_system, cad_scene, cad_world_scene};
 pub use ifc::parse_ifc;
 pub use material::{material_model, MaterialModel, PbrModel, PhongModel};
 pub use obj::parse_obj;
@@ -44,6 +42,8 @@ pub use parser::{
     CadParser, CadParserRegistry,
 };
 pub use render::render_model;
+#[cfg(feature = "render")]
+pub use render_scene::{cad_render_system, cad_scene, cad_world_scene};
 pub use section::{clip_model, plane_segments, SectionPlane};
 pub use selection::{cad_select_system, pick, CadSelection, PickHit};
 pub use step::parse_step;

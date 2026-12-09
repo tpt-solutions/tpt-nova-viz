@@ -11,12 +11,12 @@ keywords = ["cad", "mesh", "gltf", "stl", "obj"]
 categories = ["graphics", "parser-implementations"]
 
 [features]
-# Enables `cad_scene`, which builds a GPU render scene from a CAD model.
-render = ["dep:tpt-nova-viz-render"]
+# Enables `cad_scene` and the render system, which draw a CAD model with the CPU renderer.
+render = ["dep:tpt-nova-viz-soft"]
 
 [dependencies]
 tpt-nova-viz-core.workspace = true
-tpt-nova-viz-render = { workspace = true, optional = true }
+tpt-nova-viz-soft = { workspace = true, optional = true }
 tpt-nova-ecs.workspace = true
 serde_json.workspace = true
 time.workspace = true

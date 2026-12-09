@@ -10,7 +10,10 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use tpt_nova_ecs::{Entity, World};
 use tpt_nova_viz_core::{DVec3, RgbaImage, ViewParams, VizResult};
-use tpt_nova_viz_render::{ChunkKey, GpuRenderer, Scene, ScenePoint};
+use tpt_nova_viz_soft::{Scene, ScenePoint, SoftRenderer};
+
+/// Identifies one node's points in a chunk, as in the render crate. Same type as its `ChunkKey`.
+pub type ChunkKey = u64;
 
 /// Detail weights are quantised to this many steps. A node's drawn points change only when its
 /// quantised weight does, so a chunk can be cached under that weight.
@@ -64,10 +67,9 @@ fn chunk_key(entity: Entity, node: usize, weight: f32, pc: &PointCloud) -> Chunk
     h.finish()
 }
 
-/// The drawn points of each selected, resident node, as cacheable chunks. Pass them to
-/// `GpuRenderer::render_with_chunks` with a scene that holds no points. The cache then keeps
-/// each chunk's buffers on the GPU across frames. The CPU still selects and colours points each
-/// frame, so this saves uploads, not CPU work.
+/// The drawn points of each selected, resident node, keyed by node and weight. The CPU renderer
+/// draws the whole scene each frame ([`pointcloud_scene`]), so this is for callers that want the
+/// points grouped by node. There is no point cache (TODO.md, M2).
 pub fn pointcloud_chunks(world: &World) -> Vec<(ChunkKey, Vec<ScenePoint>)> {
     let mut out = Vec::new();
     let Some(streamer) = world.resource::<ChunkStreamer>() else {
@@ -119,28 +121,20 @@ pub fn pointcloud_scene_with_budget(
     build_scene(world, background, max_points, None)
 }
 
-/// ECS system that draws the streamed point clouds in `world` on the GPU and returns the frame.
+/// ECS system that draws the streamed point clouds in `world` on the CPU and returns the frame.
 ///
-/// Each resident, selected node is drawn from the renderer's chunk cache, so its buffers stay on
-/// the GPU between frames while its key is unchanged. Run `pointcloud_lod_system`,
-/// `pointcloud_stream_system` and `pointcloud_cleanup_system` first. The frame is `width` x
-/// `height` and is cleared to `background`. With no [`ChunkStreamer`] the frame is empty.
+/// Run `pointcloud_lod_system`, `pointcloud_stream_system` and `pointcloud_cleanup_system` first.
+/// The frame is `width` x `height` and is cleared to `background`. With no [`ChunkStreamer`] the
+/// frame is empty.
 pub fn pointcloud_render_system(
     world: &World,
-    renderer: &mut GpuRenderer,
+    renderer: &SoftRenderer,
     view: &ViewParams,
     width: u32,
     height: u32,
     background: [u8; 4],
 ) -> VizResult<RgbaImage> {
-    let chunks = pointcloud_chunks(world);
-    let refs: Vec<(ChunkKey, &[ScenePoint])> =
-        chunks.iter().map(|(k, v)| (*k, v.as_slice())).collect();
-    let bare = Scene {
-        background,
-        ..Default::default()
-    };
-    renderer.render_with_chunks(&bare, &refs, view, width, height)
+    renderer.render(&pointcloud_scene(world, background), view, width, height)
 }
 
 /// Like [`pointcloud_scene_with_budget`], and also skips nodes hidden by `occluders`. Build the
@@ -218,7 +212,7 @@ mod tests {
     use super::*;
     use crate::{pointcloud_lod_system, pointcloud_stream_system, ChunkStore, ChunkStreamer};
     use crate::{LodSettings, Octree, Point, PointCloudSource, StreamState};
-    use tpt_nova_viz_core::{Aabb, Color, DMat4, DVec3, ViewParams};
+    use tpt_nova_viz_core::{Aabb, Color, DVec3, ViewParams};
 
     fn temp_store(name: &str) -> ChunkStore {
         let dir = std::env::temp_dir().join(format!("tpt-scene-{name}-{}", std::process::id()));

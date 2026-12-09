@@ -20,7 +20,7 @@ use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 use tpt_nova_ecs::World;
-use tpt_nova_viz_core::{Color, DMat4, DVec3, ViewParams};
+use tpt_nova_viz_core::{Color, DVec3, ViewParams};
 use tpt_nova_viz_pointcloud::{
     partition_file, pointcloud_chunks, pointcloud_cleanup_system, pointcloud_lod_system,
     pointcloud_scene_with_budget, pointcloud_stream_system, ChunkStreamer, ColorMode, LodSettings,

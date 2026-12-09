@@ -2782,7 +2782,7 @@ dependencies = [
  "skrifa 0.50.0",
  "tpt-nova-ecs",
  "tpt-nova-viz-core",
- "tpt-nova-viz-render",
+ "tpt-nova-viz-soft",
  "zeno",
 ]
 
@@ -2794,7 +2794,7 @@ dependencies = [
  "time",
  "tpt-nova-ecs",
  "tpt-nova-viz-core",
- "tpt-nova-viz-render",
+ "tpt-nova-viz-soft",
 ]
 
 [[package]]
@@ -2861,6 +2861,7 @@ dependencies = [
  "tpt-nova-ecs",
  "tpt-nova-viz-core",
  "tpt-nova-viz-render",
+ "tpt-nova-viz-soft",
 ]
 
 [[package]]

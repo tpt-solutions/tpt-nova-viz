@@ -1,25 +1,23 @@
-//! Streams a cloud, builds its render scene and draws it on the GPU. Needs the `render`
-//! feature and a GPU adapter; prints a note and passes without one.
+//! Streams a cloud, builds its render scene and draws it on the CPU renderer. Needs the `render`
+//! feature.
 #![cfg(feature = "render")]
 
 use tpt_nova_ecs::World;
-use tpt_nova_viz_core::{Aabb, Color, DMat4, DVec3, ViewParams};
+use tpt_nova_viz_core::{Aabb, Color, DVec3, ViewParams};
 use tpt_nova_viz_pointcloud::{
-    occluders_from_scene, pointcloud_chunks, pointcloud_cleanup_system, pointcloud_lod_system,
+    occluders_from_scene, pointcloud_cleanup_system, pointcloud_lod_system,
     pointcloud_render_system, pointcloud_scene, pointcloud_scene_occluded,
     pointcloud_stream_system, ChunkStore, ChunkStreamer, ColorMode, LodSettings, Octree, Point,
     PointCloud, PointCloudSource, StreamState,
 };
-use tpt_nova_viz_render::{Scene, ScenePoint, SceneTriangle};
+use tpt_nova_viz_soft::{Scene, SceneTriangle, SoftRenderer};
 
 const RED: [u8; 4] = [255, 0, 0, 255];
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
 #[test]
-fn streamed_cloud_draws_its_colour_on_the_gpu() {
-    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("streamed cloud GPU test") else {
-        return;
-    };
+fn streamed_cloud_draws_its_colour() {
+    let renderer = SoftRenderer::new();
 
     let pts: Vec<Point> = (0..400)
         .map(|i| Point::at(DVec3::new((i % 20) as f64, (i / 20) as f64, 0.0)))
@@ -139,50 +137,8 @@ fn view_from(eye: DVec3) -> ViewParams {
 }
 
 #[test]
-fn cached_chunks_draw_the_same_frame_as_the_scene_and_are_reused() {
-    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("cached chunk GPU test") else {
-        return;
-    };
-    let mut world = cached_world();
-    let view = view_from(DVec3::new(10.0, 10.0, 60.0));
-    world.add_resource(view);
-    pointcloud_lod_system(&mut world);
-    pointcloud_stream_system(&mut world);
-
-    let immediate = renderer
-        .render(&pointcloud_scene(&world, BLACK), &view, 128, 128)
-        .unwrap();
-
-    let chunks = pointcloud_chunks(&world);
-    assert!(!chunks.is_empty());
-    let refs: Vec<(u64, &[ScenePoint])> = chunks.iter().map(|(k, v)| (*k, v.as_slice())).collect();
-    let bare = Scene {
-        background: BLACK,
-        ..Default::default()
-    };
-    let cached = renderer
-        .render_with_chunks(&bare, &refs, &view, 128, 128)
-        .unwrap();
-    assert_eq!(
-        immediate.pixels, cached.pixels,
-        "cached frame differs from the scene"
-    );
-    let stats = renderer.cache_stats();
-    assert_eq!(stats.chunks, chunks.len());
-
-    // The next frame reuses the buffers: no new chunks are cached.
-    let again = renderer
-        .render_with_chunks(&bare, &refs, &view, 128, 128)
-        .unwrap();
-    assert_eq!(again.pixels, cached.pixels);
-    assert_eq!(renderer.cache_stats().chunks, stats.chunks);
-}
-
-#[test]
-fn culled_nodes_leave_the_gpu_frame_unchanged() {
-    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("culled frame GPU test") else {
-        return;
-    };
+fn culled_nodes_leave_the_frame_unchanged() {
+    let renderer = SoftRenderer::new();
     let mut world = cached_world();
     let view = view_from(DVec3::new(10.0, 10.0, 60.0));
     world.add_resource(view);
@@ -240,10 +196,7 @@ fn culled_nodes_leave_the_gpu_frame_unchanged() {
 
 #[test]
 fn render_system_draws_the_same_frame_as_the_scene() {
-    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("point cloud render system test")
-    else {
-        return;
-    };
+    let renderer = SoftRenderer::new();
     let mut world = cached_world();
     let view = view_from(DVec3::new(10.0, 10.0, 60.0));
     world.add_resource(view);
@@ -253,6 +206,6 @@ fn render_system_draws_the_same_frame_as_the_scene() {
     let immediate = renderer
         .render(&pointcloud_scene(&world, BLACK), &view, 128, 128)
         .unwrap();
-    let system = pointcloud_render_system(&world, &mut renderer, &view, 128, 128, BLACK).unwrap();
+    let system = pointcloud_render_system(&world, &renderer, &view, 128, 128, BLACK).unwrap();
     assert_eq!(immediate.pixels, system.pixels);
 }

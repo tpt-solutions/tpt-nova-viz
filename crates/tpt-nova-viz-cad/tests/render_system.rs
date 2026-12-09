@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Draws CAD model entities through the ECS render system. Needs the `render` feature and a GPU
-//! adapter; prints a note and passes without one.
+//! Draws CAD model entities through the ECS render system on the CPU renderer. Needs the `render`
+//! feature.
 #![cfg(feature = "render")]
 
 use std::path::PathBuf;
@@ -8,8 +8,8 @@ use tpt_nova_ecs::World;
 use tpt_nova_viz_cad::{
     cad_render_system, cad_world_scene, CadMaterial, CadMesh, CadModel, CadParts, CadSource,
 };
-use tpt_nova_viz_core::{Color, DMat4, DVec3, Mat4, Vec3, ViewParams};
-use tpt_nova_viz_render::Shading;
+use tpt_nova_viz_core::{Color, DVec3, Mat4, Vec3, ViewParams};
+use tpt_nova_viz_soft::{Shading, SoftRenderer};
 
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
@@ -64,16 +64,14 @@ fn world_scene_holds_the_triangles_of_every_model() {
 
 #[test]
 fn render_system_draws_the_model_in_front_of_the_background() {
-    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("CAD render system test") else {
-        return;
-    };
+    let renderer = SoftRenderer::new();
     let mut world = World::new();
     let entity = world.spawn();
     world.add_component(entity, red_triangle());
 
     let frame = cad_render_system(
         &world,
-        &mut renderer,
+        &renderer,
         &front_view(),
         128,
         128,

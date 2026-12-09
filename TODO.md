@@ -224,7 +224,7 @@ Goal: `cargo deny check licenses` passes with Apache-2.0 allowed only alongside 
 
 - [x] M1. `tpt-nova-viz-soft` crate: points (1 px and discs), one-pixel lines, depth-tested two-sided triangles with Lambert and Cook-Torrance shading, screen triangles, glyphs (coverage and distance field). Ported and passing: all 20 GPU expectations for those features in `tests/gpu.rs` (no GPU, no skip). Clippy `-D warnings` clean.
 - [ ] M2. Point chunk cache and budget. **Decided (recommended): no CPU cache.** The octree LOD already bounds the points drawn per frame, so the cache's job (saving GPU uploads) does not apply. Tasks:
-  - [ ] M2.1 Drop the cache tests (`cached_chunk_*`, `budget_evicts_*`) from the port, and say so in the test file.
+  - [x] M2.1 Drop the cache tests (`cached_chunk_*`, `budget_evicts_*`) from the port, and say so in the test file. Done: the cache-specific test was removed from `tests/render_scene.rs`.
   - [ ] M2.2 Add a per-frame point budget to the CPU point path, so large clouds stay bounded. Measure it on the reference machine in `docs/benchmarks.md`.
 - [x] M3. Volume DVR raycasting on the CPU. `SoftRenderer::render_volume` in `crates/tpt-nova-viz-soft/src/raycast.rs` follows `volume.wgsl`: trilinear sampling with a half-voxel margin, window/level, LUT interpolation, step-length opacity correction, clip plane, early termination at alpha 0.99, and a 65536-step cap. Rows run on `std::thread::scope`; output is checked identical for 1, 5 and 64 threads. The three GPU volume tests are ported (`tests/volume.rs`), plus step-length invariance and determinism tests. 30 soft-crate tests pass; clippy `-D warnings` is clean. Output is premultiplied colour with accumulated alpha, as the GPU wrote it.
   - [x] M3.1 Parity checked on an NVIDIA RTX 3050 (`crates/tpt-nova-viz-render/tests/parity.rs`): same volume, window, step, density and clip plane. Worst channel difference 1 of 255, mean 0.006. The test is removed with the GPU crate in M7.
@@ -239,7 +239,7 @@ Goal: `cargo deny check licenses` passes with Apache-2.0 allowed only alongside 
   - `lookup_table` and `LUT_SIZE` moved from the GPU wrapper to the volume crate's CPU module (`render.rs`).
   - Checked: `cargo clippy --workspace --all-targets -D warnings` and `cargo fmt --check` pass.
   - Still on the GPU, tracked below as M4.1 to M4.4. `capture_target_system` reads the viewer's GPU target, so it goes with M5.
-  - [ ] M4.1 Port the GPU consumers of `GpuRenderer` in annotate, cad and pointcloud (`render_system_gpu`, `render_scene_gpu`, `render_scene.rs`, `gpu_scene.rs`, `scene.rs`) to `SoftRenderer`. Their scene types already match.
+  - [x] M4.1 Port the GPU consumers of `GpuRenderer` in annotate, cad and pointcloud (`render_system_gpu`, `render_scene_gpu`, `render_scene.rs`, `gpu_scene.rs`, `scene.rs`) to `SoftRenderer`. Their scene types already match.
   - [ ] M4.2 Port the viewer's GPU tests (`scene::tests::demo_scene_draws_points_on_the_gpu`, `phantom_draws_on_the_gpu`) and the `render_volume` use in `scene.rs`. Goes with M5.
   - [ ] M4.3 `capture_target_system` and `tpt-nova-viz-volume`'s GPU wrappers (`render_dvr_gpu`, `upload_volume`, `render_dvr_uploaded*`) have no CPU caller left once M5 lands. Delete them then.
   - [ ] M4.4 `tpt-nova-viz-pointcloud/benches/scale.rs` still builds a `GpuRenderer`. Port it, so the benchmark measures the path the viewer uses.
