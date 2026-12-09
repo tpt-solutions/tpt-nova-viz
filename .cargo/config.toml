@@ -1,0 +1,8 @@
+# pyo3 is built with the `extension-module` feature (see crates/tpt-nova-viz-python), which
+# leaves the Python symbols unresolved at link time. Those symbols come from the interpreter
+# that loads the module at import time. macOS's linker rejects unresolved symbols by default,
+# so `cargo test --workspace` fails there. Letting them resolve dynamically at load time is the
+# approach pyo3's guide recommends. Linux tolerates unresolved symbols already. This only
+# covers macOS, which is the target that failed in CI.
+[target.'cfg(target_os = "macos")']
+rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
