@@ -6,6 +6,18 @@ All notable changes to `tpt-nova-viz-core` are documented here. The format is ba
 
 ## [Unreleased]
 
+## [0.1.0](https://github.com/tpt-solutions/tpt-nova-viz/releases/tag/tpt-nova-viz-core-v0.1.0) - 2026-12-09
+
+### Other
+
+- Use compat projections in core tests
+- Add compat module for pre-glam-0.34 projection names
+- Update READMEs and changelogs to the current GPU, streaming and viewer state
+- Cover occlusion cells with the union of triangles
+- Hide labels whose anchor is behind solid geometry
+- Add GPU render crate, LAZ and E57 loaders, and volume isosurfaces
+- Add tpt-nova-viz workspace crates, schemas, and project config
+
 ### Added
 - `Aabb`: double-precision axis-aligned bounds with `from_points`, `include`, `union`,
   `center`, `size`, `diagonal`, `contains`, `intersects`, `corners` and `octant`.

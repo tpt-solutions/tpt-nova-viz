@@ -6,6 +6,24 @@ All notable changes to `tpt-nova-viz-annotate` are documented here. The format i
 
 ## [Unreleased]
 
+## [0.1.0](https://github.com/tpt-solutions/tpt-nova-viz/releases/tag/tpt-nova-viz-annotate-v0.1.0) - 2026-12-09
+
+### Other
+
+- Use compat projections in annotate crate
+- Add assembly diff, measurement history, PDF images and sample data
+- Commit in-progress GPU, CAD and annotation work; add review follow-up tasks
+- Update READMEs and changelogs to the current GPU, streaming and viewer state
+- Wire annotate, CAD, pointcloud, and measure to GPU render systems
+- Draw annotation text on the GPU from a glyph atlas
+- Draw annotations on the GPU so the depth buffer hides them
+- Cache rasterised label text for measurement values
+- Hide annotation line overlays behind solid geometry
+- Hide labels whose anchor is behind solid geometry
+- Draw text labels with a bundled Roboto font
+- Add GPU render crate, LAZ and E57 loaders, and volume isosurfaces
+- Add tpt-nova-viz workspace crates, schemas, and project config
+
 ### Added
 - `Annotation`, `AnnotationId`, `AnnotationKind`, `AnnotationStyle`, `AnnotationLayer` and
   `LineStyle` components.

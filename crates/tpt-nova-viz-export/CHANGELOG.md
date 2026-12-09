@@ -6,6 +6,19 @@ All notable changes to `tpt-nova-viz-export` are documented here. The format is 
 
 ## [Unreleased]
 
+## [0.1.0](https://github.com/tpt-solutions/tpt-nova-viz/releases/tag/tpt-nova-viz-export-v0.1.0) - 2026-12-09
+
+### Other
+
+- Use compat projections in export, render, ui and example code
+- Add assembly diff, measurement history, PDF images and sample data
+- Update READMEs and changelogs to the current GPU, streaming and viewer state
+- Wire annotate, CAD, pointcloud, and measure to GPU render systems
+- Add an ECS system that writes a requested GPU frame
+- Make missing GPU adapters visible in GPU tests
+- Add GPU volume rendering, point sprites, measurement arcs and TF editing
+- Add tpt-nova-viz workspace crates, schemas, and project config
+
 ### Added
 - PNG and JPEG encoding through the `ImageEncoder` trait (`encode_png`, `encode_jpeg`,
   `write_image`).

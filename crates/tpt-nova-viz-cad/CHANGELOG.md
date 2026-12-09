@@ -6,6 +6,21 @@ All notable changes to `tpt-nova-viz-cad` are documented here. The format is bas
 
 ## [Unreleased]
 
+## [0.1.0](https://github.com/tpt-solutions/tpt-nova-viz/releases/tag/tpt-nova-viz-cad-v0.1.0) - 2026-12-09
+
+### Other
+
+- Use compat projections in cad crate
+- Add assembly diff, measurement history, PDF images and sample data
+- Commit in-progress GPU, CAD and annotation work; add review follow-up tasks
+- Update READMEs and changelogs to the current GPU, streaming and viewer state
+- Wire annotate, CAD, pointcloud, and measure to GPU render systems
+- Take PBR metallic and roughness from each triangle's material
+- Read STEP colours from styled items onto tessellated faces
+- Shade GPU points and meshes with the PBR model
+- Add GPU render crate, LAZ and E57 loaders, and volume isosurfaces
+- Add tpt-nova-viz workspace crates, schemas, and project config
+
 ### Added
 - `CadModel`, `CadMesh`, `CadMaterial`, `CadNode`, `CadParts`, `CadMetadata`, `CadSource`
   and `CadUnits` (millimetres, centimetres, metres, inches, feet) with unit conversion.

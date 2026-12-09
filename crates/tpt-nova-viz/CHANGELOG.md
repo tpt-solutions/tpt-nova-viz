@@ -6,6 +6,16 @@ All notable changes to `tpt-nova-viz` are documented here. The format is based o
 
 ## [Unreleased]
 
+## [0.1.0](https://github.com/tpt-solutions/tpt-nova-viz/releases/tag/tpt-nova-viz-v0.1.0) - 2026-12-09
+
+### Other
+
+- Use compat projections in export, render, ui and example code
+- Add assembly diff, measurement history, PDF images and sample data
+- Update READMEs and changelogs to the current GPU, streaming and viewer state
+- Add GPU render crate, LAZ and E57 loaders, and volume isosurfaces
+- Add tpt-nova-viz workspace crates, schemas, and project config
+
 ### Added
 - Root facade crate for the workspace. Each subsystem is re-exported as a module (`core`,
   `pointcloud`, `cad`, `measure`, `annotate`, `volume`, `camera`, `export`) behind its feature.
