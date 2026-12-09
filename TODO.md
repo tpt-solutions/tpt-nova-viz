@@ -217,3 +217,21 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Spec's "Layer 5" naming vs. its 7 internal "Layers": rename internal ones to phases (done here).
 - [x] UI toolkit: is appfront enough, or is a lighter egui stack enough? (Decided: egui 0.38 with egui-winit and egui-wgpu, not eframe, and not appfront. appfront has no slider, colour or file widgets, and its canvas is a software framebuffer with no wgpu surface. The viewport is drawn by `tpt-nova-viz-render` into a texture on the same wgpu 30 device and shown as an egui native texture. `tpt-nova-viz-ui` is the spike. Linux windowing is on: egui-winit has the X11 and Wayland backends, without winit's Wayland client-side decorations, which pulled in the advisory crate (RUSTSEC-2026-0192). `cargo-deny` passes with no ignore entry, and `tpt-nova-viz-ui` type-checks and clippy-checks for `x86_64-unknown-linux-gnu`. Not run on a Linux display. Wayland windows get no title bar from the app, so they depend on the compositor's server-side decorations. Windows was the only platform run.)
 - [x] GPU tests skip silently without an adapter, so GitHub Actions passes them without checking. (`gpu_for_test` prints `SKIPPED` for each one. `TPT_GPU_REQUIRED=1` turns a missing adapter into a failure on a GPU machine. CI stays unchanged because its runners have no GPU, so the GPU tests are checked only on a GPU machine.)
+
+## Phase 9: Apache-only removal (CPU renderer replaces wgpu, egui, winit)
+
+Goal: `cargo deny check licenses` passes with Apache-2.0 allowed only alongside MIT. Chosen route: a CPU software renderer and our own UI, with `tpt-window` for windowing.
+
+- [x] M1. `tpt-nova-viz-soft` crate: points (1 px and discs), one-pixel lines, depth-tested two-sided triangles with Lambert and Cook-Torrance shading, screen triangles, glyphs (coverage and distance field). Ported and passing: all 20 GPU expectations for those features in `tests/gpu.rs` (no GPU, no skip). Clippy `-D warnings` clean.
+- [ ] M2. Point chunk cache and budget. The GPU cache and its three tests (`cached_chunk_*`, `budget_evicts_*`) are not ported. Decide whether the CPU path needs a cache at all.
+- [ ] M3. Volume DVR raycasting on the CPU (`raycast.rs`, `volume.wgsl`, `tests/volume.rs`), slice view, and volume export.
+- [ ] M4. Export paths (`tpt-nova-viz-export`, `tpt-nova-viz-ui/src/export.rs`) on `SoftRenderer`. Remove the lavapipe-only GPU tests with them.
+- [ ] M5. UI: replace egui with our own immediate-mode UI on `tpt-window` (windowing and input). Text needs our own font data; `ab_glyph` is Apache-only.
+- [ ] M6. Point-cloud input. LAS through our own reader. LAZ needs either a decoder written here or removal (`laz` is Apache-only).
+- [ ] M7. Remove `tpt-nova-viz-render`, `wgpu`, `egui*`, `winit`, `pollster`, `bytemuck` and the `gpu-test` CI job. Re-run `cargo deny check licenses` with Apache-2.0 out of the allow list.
+- [ ] M8. Decide where `tpt-raster` (dual MIT/Apache, `no_std`) fits: 2D overlays, vector text paths and image resampling for export. It needs an `allow-git` entry in `deny.toml` if it is used.
+
+Decision log:
+- `tpt-matrix` has no code. `raster` and `prism` are not on GitHub under `tpt-solutions`.
+- `tpt-window` facade is clean on Windows, Linux and macOS (checked against the Apache-only list).
+- `tpt-raster` depends on `libm` and the optional `tpt-simd` crates, both dual-licensed, and on local stubs inside its own repo.
