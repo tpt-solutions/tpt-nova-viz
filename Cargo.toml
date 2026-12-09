@@ -51,7 +51,7 @@ laz = "0.14"
 e57 = "0.11"
 wgpu = "31"
 bytemuck = { version = "1", features = ["derive"] }
-pollster = "0.3"
+pollster = "1.0"
 # Native open dialogs for the viewer (MIT). Used only by tpt-nova-viz-ui.
 rfd = "0.18"
 egui = "0.38"

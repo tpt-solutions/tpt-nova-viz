@@ -2050,12 +2050,6 @@ dependencies = [
 
 [[package]]
 name = "pollster"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "22686f4785f02a4fcc856d3b3bb19bf6c8160d103f7a99cc258bddd0251dc7f2"
-
-[[package]]
-name = "pollster"
 version = "1.0.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7e9b9cf600136f5b976fbc5727d58c26e1ecab8ee23088d44ef1c7af793550ab"
@@ -2324,7 +2318,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "objc2-uniform-type-identifiers 0.3.2",
  "percent-encoding",
- "pollster 1.0.3",
+ "pollster",
  "raw-window-handle",
  "wasm-bindgen",
  "wasm-bindgen-futures",
@@ -2969,7 +2963,7 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam 0.34.3",
- "pollster 0.3.0",
+ "pollster",
  "tpt-nova-viz-core",
  "wgpu 31.0.1",
 ]
@@ -2981,7 +2975,7 @@ dependencies = [
  "egui",
  "egui-wgpu",
  "egui-winit",
- "pollster 0.3.0",
+ "pollster",
  "rfd",
  "tpt-nova-viz-core",
  "tpt-nova-viz-export",
