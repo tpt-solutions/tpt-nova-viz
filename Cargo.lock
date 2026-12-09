@@ -2887,6 +2887,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "tpt-nova-viz-soft"
+version = "0.1.0"
+dependencies = [
+ "tpt-nova-viz-core",
+]
+
+[[package]]
 name = "tpt-nova-viz-ui"
 version = "0.1.0"
 dependencies = [
