@@ -2,7 +2,8 @@
 //! CPU reference renderers: front-to-back DVR raycasting with a transfer function,
 //! orthogonal slices with window/level, and clipping planes.
 use crate::{window_level, TransferFunction, Volume};
-use tpt_nova_viz_core::{DVec3, RgbaImage, VizError, VizResult};
+use tpt_nova_viz_core::{DVec3, RgbaImage, VizResult};
+use tpt_nova_viz_soft::{RayView, RaycastParams, SoftRenderer};
 
 /// Number of entries in the transfer-function lookup table. The table is linear over the
 /// window-normalised range, so this sets the quantisation of the colour ramp.
@@ -80,6 +81,8 @@ pub fn render_dvr(
 
 /// Renders only the rectangle `region = (x, y, w, h)` of a `full = (width, height)` image.
 /// Tiles rendered this way can be stitched with [`RgbaImage::blit`] to produce large images.
+///
+/// The raycasting is done by `tpt-nova-viz-soft`, the one CPU raycaster in the workspace.
 pub fn render_dvr_region(
     volume: &Volume,
     tf: &TransferFunction,
@@ -88,87 +91,25 @@ pub fn render_dvr_region(
     region: (u32, u32, u32, u32),
     opts: &RenderOptions,
 ) -> VizResult<RgbaImage> {
-    let (fw, fh) = full;
-    let (rx, ry, rw, rh) = region;
-    if fw == 0 || fh == 0 || rx + rw > fw || ry + rh > fh {
-        return Err(VizError::InvalidArgument("region outside the image".into()));
-    }
-    if opts.step.is_nan() || opts.step <= 0.0 {
-        return Err(VizError::InvalidArgument("step must be positive".into()));
-    }
-    let forward = (camera.target - camera.eye)
-        .try_normalize()
-        .ok_or_else(|| VizError::InvalidArgument("camera eye equals target".into()))?;
-    let right = forward
-        .cross(camera.up)
-        .try_normalize()
-        .ok_or_else(|| VizError::InvalidArgument("camera up parallel to view".into()))?;
-    let up = right.cross(forward);
-    let tan_half = (camera.fov_y * 0.5).tan();
-    let aspect = fw as f64 / fh as f64;
-    let bounds = volume.bounds();
-
-    let mut out = RgbaImage::new(rw, rh);
-    for py in 0..rh {
-        for px in 0..rw {
-            let u = ((rx + px) as f64 + 0.5) / fw as f64 * 2.0 - 1.0;
-            let v = 1.0 - ((ry + py) as f64 + 0.5) / fh as f64 * 2.0;
-            let dir = (forward + right * (u * tan_half * aspect) + up * (v * tan_half)).normalize();
-            let rgba = cast(volume, tf, camera.eye, dir, &bounds, opts);
-            out.set(px, py, rgba);
-        }
-    }
-    Ok(out)
-}
-
-/// Front-to-back emission/absorption along one ray.
-fn cast(
-    volume: &Volume,
-    tf: &TransferFunction,
-    eye: DVec3,
-    dir: DVec3,
-    b: &tpt_nova_viz_core::Aabb,
-    opts: &RenderOptions,
-) -> [u8; 4] {
-    let Some((t0, t1)) = intersect_box(eye, dir, b) else {
-        return [0, 0, 0, 0];
+    let lut = lookup_table(tf);
+    let params = RaycastParams {
+        dims: volume.dims,
+        spacing: volume.spacing,
+        data: &volume.data,
+        window: opts.window,
+        level: opts.level,
+        step: opts.step,
+        density: opts.density,
+        clip: opts.clip.map(|c| (c.normal, c.offset)),
+        lut: &lut,
     };
-    let (mut r, mut g, mut bl, mut a) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
-    let mut t = t0.max(0.0) + opts.step * 0.5;
-    while t < t1 && a < 0.99 {
-        let p = eye + dir * t;
-        t += opts.step;
-        if let Some(clip) = opts.clip {
-            if clip.normal.dot(p) - clip.offset < 0.0 {
-                continue;
-            }
-        }
-        let Some(raw) = volume.sample(p) else {
-            continue;
-        };
-        let v = window_level(raw, opts.window, opts.level);
-        let c = tf.evaluate(v);
-        // The transfer function gives opacity for a unit step; correct it for the actual step.
-        let unit_alpha = (c.a * opts.density).clamp(0.0, 1.0);
-        let alpha = (1.0 - (1.0 - unit_alpha).powf(opts.step as f32)).clamp(0.0, 1.0);
-        let w = (1.0 - a) * alpha;
-        r += w * c.r;
-        g += w * c.g;
-        bl += w * c.b;
-        a += w;
-    }
-    let q = |x: f32| (x.clamp(0.0, 1.0) * 255.0).round() as u8;
-    [q(r), q(g), q(bl), q(a)]
-}
-
-/// Slab test: parametric entry and exit of the ray through `b`.
-fn intersect_box(o: DVec3, d: DVec3, b: &tpt_nova_viz_core::Aabb) -> Option<(f64, f64)> {
-    let inv = DVec3::ONE / d;
-    let t1 = (b.min - o) * inv;
-    let t2 = (b.max - o) * inv;
-    let tmin = t1.min(t2).max_element();
-    let tmax = t1.max(t2).min_element();
-    (tmax >= tmin.max(0.0)).then_some((tmin, tmax))
+    let view = RayView {
+        eye: camera.eye,
+        target: camera.target,
+        up: camera.up,
+        fov_y: camera.fov_y,
+    };
+    SoftRenderer::new().render_volume_region(&params, &view, full, region)
 }
 
 /// Orthogonal axis for slices.

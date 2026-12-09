@@ -2905,6 +2905,7 @@ dependencies = [
  "tpt-nova-ecs",
  "tpt-nova-viz-core",
  "tpt-nova-viz-render",
+ "tpt-nova-viz-soft",
 ]
 
 [[package]]

@@ -228,20 +228,45 @@ impl SoftRenderer {
         height: u32,
     ) -> VizResult<RgbaImage> {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
-        render_with_threads(params, view, width, height, threads)
+        render_region_with_threads(
+            params,
+            view,
+            (width, height),
+            (0, 0, width, height),
+            threads,
+        )
+    }
+
+    /// Draws only the rectangle `region = (x, y, w, h)` of a `full = (width, height)` image, with
+    /// the same pixels as the full render. Tiles can be stitched into a larger image.
+    pub fn render_volume_region(
+        &self,
+        params: &RaycastParams,
+        view: &RayView,
+        full: (u32, u32),
+        region: (u32, u32, u32, u32),
+    ) -> VizResult<RgbaImage> {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        render_region_with_threads(params, view, full, region, threads)
     }
 }
 
-/// [`SoftRenderer::render_volume`] with an explicit thread count. The output does not depend on it.
-fn render_with_threads(
+/// [`SoftRenderer::render_volume_region`] with an explicit thread count. The output does not
+/// depend on it.
+fn render_region_with_threads(
     params: &RaycastParams,
     view: &RayView,
-    width: u32,
-    height: u32,
+    full: (u32, u32),
+    region: (u32, u32, u32, u32),
     threads: usize,
 ) -> VizResult<RgbaImage> {
     {
-        validate_settings(params, width, height)?;
+        let (fw, fh) = full;
+        let (rx, ry, rw, rh) = region;
+        if fw == 0 || fh == 0 || rx + rw > fw || ry + rh > fh {
+            return Err(VizError::InvalidArgument("region outside the image".into()));
+        }
+        validate_settings(params)?;
         check_samples(params.dims, params.data.len())?;
         let basis = Basis::new(view)?;
         let grid = Grid {
@@ -249,8 +274,10 @@ fn render_with_threads(
             spacing: params.spacing,
             data: params.data,
         };
-        let mut image = new_image(width, height)?;
-        let (w, h) = (width as usize, height as usize);
+        let mut image = new_image(rw, rh)?;
+        let (w, h) = (rw as usize, rh as usize);
+        let (fw, fh) = (fw as usize, fh as usize);
+        let (rx, ry) = (rx as usize, ry as usize);
         let threads = threads.clamp(1, h);
         let rows_per_band = h.div_ceil(threads);
         std::thread::scope(|scope| {
@@ -258,9 +285,9 @@ fn render_with_threads(
                 let first_row = band * rows_per_band;
                 scope.spawn(move || {
                     for (row, line) in pixels.chunks_mut(w * 4).enumerate() {
-                        let y = first_row + row;
+                        let y = ry + first_row + row;
                         for (x, px) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-                            let dir = basis.ray(x, y, w, h);
+                            let dir = basis.ray(rx + x, y, fw, fh);
                             *px = cast(&grid, params, &basis, dir);
                         }
                     }
@@ -271,13 +298,8 @@ fn render_with_threads(
     }
 }
 
-/// Checks the image size and render settings, not the samples.
-fn validate_settings(params: &RaycastParams, width: u32, height: u32) -> VizResult<()> {
-    if width == 0 || height == 0 {
-        return Err(VizError::InvalidArgument(
-            "render size must be non-zero".into(),
-        ));
-    }
+/// Checks the render settings, not the image size or the samples.
+fn validate_settings(params: &RaycastParams) -> VizResult<()> {
     if params.step.is_nan() || params.step <= 0.0 {
         return Err(VizError::InvalidArgument("step must be positive".into()));
     }
@@ -331,9 +353,10 @@ mod tests {
             up: DVec3::Y,
             fov_y: 0.6,
         };
-        let one = render_with_threads(&params, &view, 40, 33, 1).unwrap();
-        let five = render_with_threads(&params, &view, 40, 33, 5).unwrap();
-        let many = render_with_threads(&params, &view, 40, 33, 64).unwrap();
+        let one = render_region_with_threads(&params, &view, (40, 33), (0, 0, 40, 33), 1).unwrap();
+        let five = render_region_with_threads(&params, &view, (40, 33), (0, 0, 40, 33), 5).unwrap();
+        let many =
+            render_region_with_threads(&params, &view, (40, 33), (0, 0, 40, 33), 64).unwrap();
         assert_eq!(one.pixels, five.pixels);
         assert_eq!(one.pixels, many.pixels);
     }
