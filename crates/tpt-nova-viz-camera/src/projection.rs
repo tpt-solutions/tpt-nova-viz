@@ -41,7 +41,9 @@ impl ProjectionDriver for PerspectiveProjection {
         fov_y: f64,
         _half_height: f64,
     ) -> Option<DMat4> {
-        Some(DMat4::perspective_rh_gl(fov_y, aspect, near, far))
+        Some(tpt_nova_viz_core::compat::perspective_rh_gl(
+            fov_y, aspect, near, far,
+        ))
     }
 
     fn project_dir(&self, dir: DVec3, fov_y: f64, aspect: f64) -> Option<DVec2> {
@@ -70,7 +72,7 @@ impl ProjectionDriver for OrthographicProjection {
         half_height: f64,
     ) -> Option<DMat4> {
         let hw = half_height * aspect;
-        Some(DMat4::orthographic_rh_gl(
+        Some(tpt_nova_viz_core::compat::orthographic_rh_gl(
             -hw,
             hw,
             -half_height,

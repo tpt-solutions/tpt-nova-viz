@@ -152,14 +152,16 @@ impl VizCamera {
     /// Projection-view matrix for an aspect ratio, using the camera's mode.
     pub fn view_proj(&self, aspect: f64) -> DMat4 {
         let eye = self.eye();
-        let view = DMat4::look_at_rh(eye, self.target, self.basis().1);
+        let view = tpt_nova_viz_core::compat::look_at_rh(eye, self.target, self.basis().1);
         let proj = match self.mode {
             VizCameraMode::Orthographic => {
                 let hh = self.ortho_scale;
                 let hw = hh * aspect;
-                DMat4::orthographic_rh_gl(-hw, hw, -hh, hh, self.near, self.far)
+                tpt_nova_viz_core::compat::orthographic_rh_gl(-hw, hw, -hh, hh, self.near, self.far)
             }
-            _ => DMat4::perspective_rh_gl(self.fov, aspect, self.near, self.far),
+            _ => {
+                tpt_nova_viz_core::compat::perspective_rh_gl(self.fov, aspect, self.near, self.far)
+            }
         };
         proj * view
     }
