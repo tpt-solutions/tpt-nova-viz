@@ -149,15 +149,16 @@ mod tests {
 
         a.visible = false;
         let mut img = RgbaImage::new(10, 10);
-        let ortho = DMat4::orthographic_rh(0.0, 10.0, 0.0, 10.0, -1.0, 1.0);
+        let ortho = tpt_nova_viz_core::compat::orthographic_rh(0.0, 10.0, 0.0, 10.0, -1.0, 1.0);
         render_annotation(&mut img, ortho, &a, DVec3::Y, [255; 4], None);
         assert!(img.pixels.iter().all(|&v| v == 0));
     }
 
     fn perspective_view() -> (DMat4, tpt_nova_viz_core::ViewParams) {
         let eye = DVec3::new(0.0, 0.0, 10.0);
-        let view_proj = DMat4::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e4)
-            * DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
+        let view_proj =
+            tpt_nova_viz_core::compat::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e4)
+                * tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
         let view = tpt_nova_viz_core::ViewParams {
             eye,
             view_proj,
@@ -248,7 +249,7 @@ mod tests {
                 DVec3::new(8.0, 5.0, 0.0),
             ],
         });
-        let ortho = DMat4::orthographic_rh(0.0, 10.0, 0.0, 10.0, -1.0, 1.0);
+        let ortho = tpt_nova_viz_core::compat::orthographic_rh(0.0, 10.0, 0.0, 10.0, -1.0, 1.0);
         let mut img = RgbaImage::new(10, 10);
         render_annotation(&mut img, ortho, &poly, DVec3::Y, [255; 4], None);
         assert!(

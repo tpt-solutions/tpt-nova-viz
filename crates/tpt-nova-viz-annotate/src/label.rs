@@ -315,7 +315,6 @@ pub fn draw_label_at_depth(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tpt_nova_viz_core::DMat4;
 
     fn font() -> LabelFont {
         LabelFont::bundled().expect("bundled font loads")
@@ -394,8 +393,12 @@ mod tests {
         let f = font();
         let l = rasterize(&f, "Tag", 16.0).unwrap();
         // Camera at +Z looking at the origin; the anchor is at the centre of the view.
-        let view_proj = DMat4::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
-            * DMat4::look_at_rh(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO, DVec3::Y);
+        let view_proj = tpt_nova_viz_core::compat::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
+            * tpt_nova_viz_core::compat::look_at_rh(
+                DVec3::new(0.0, 0.0, 5.0),
+                DVec3::ZERO,
+                DVec3::Y,
+            );
         let mut img = blank(100, 100);
         assert!(draw_label_at(
             &mut img,
@@ -420,8 +423,12 @@ mod tests {
     fn anchors_behind_the_camera_draw_nothing() {
         let f = font();
         let l = rasterize(&f, "x", 16.0).unwrap();
-        let view_proj = DMat4::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
-            * DMat4::look_at_rh(DVec3::new(0.0, 0.0, 5.0), DVec3::ZERO, DVec3::Y);
+        let view_proj = tpt_nova_viz_core::compat::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
+            * tpt_nova_viz_core::compat::look_at_rh(
+                DVec3::new(0.0, 0.0, 5.0),
+                DVec3::ZERO,
+                DVec3::Y,
+            );
         let mut img = blank(50, 50);
         assert!(!draw_label_at(
             &mut img,
@@ -437,8 +444,8 @@ mod tests {
         let f = font();
         let l = rasterize(&f, "Tag", 16.0).unwrap();
         let eye = DVec3::new(0.0, 0.0, 5.0);
-        let view_proj = DMat4::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
-            * DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
+        let view_proj = tpt_nova_viz_core::compat::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
+            * tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
         let view = tpt_nova_viz_core::ViewParams {
             eye,
             view_proj,

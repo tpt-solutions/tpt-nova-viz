@@ -30,8 +30,8 @@ fn annotation(id: u64, visible: bool) -> Annotation {
 
 fn front_view() -> ViewParams {
     let eye = DVec3::new(0.0, 0.0, 6.0);
-    let view_proj = DMat4::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e3)
-        * DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
+    let view_proj = tpt_nova_viz_core::compat::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e3)
+        * tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
     ViewParams {
         eye,
         view_proj,
