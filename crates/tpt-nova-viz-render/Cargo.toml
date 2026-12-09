@@ -10,7 +10,9 @@ readme = "README.md"
 
 [dependencies]
 tpt-nova-viz-core.workspace = true
+tpt-nova-viz-soft = { path = "../tpt-nova-viz-soft" }
 glam.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true
+

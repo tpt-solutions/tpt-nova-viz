@@ -90,7 +90,7 @@ fn load_cad_summary<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyD
     Ok(d)
 }
 
-/// Point count and bounds of a point cloud (LAS, LAZ, PTS, XYZ or E57), in file coordinates.
+/// Point count and bounds of a point cloud (LAS, PTS, XYZ or E57), in file coordinates.
 #[pyfunction]
 fn point_cloud_summary<'py>(py: Python<'py>, path: &str) -> PyResult<Bound<'py, PyDict>> {
     let points = load_file(Path::new(path)).map_err(value_err)?;

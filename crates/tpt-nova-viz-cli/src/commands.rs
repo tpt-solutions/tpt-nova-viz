@@ -77,7 +77,7 @@ pub fn file_kind(path: &Path) -> Result<FileKind, String> {
         "obj" | "stl" | "gltf" | "glb" | "step" | "stp" | "ifc" => Ok(FileKind::Cad),
         "nrrd" | "nhdr" => Ok(FileKind::Volume),
         _ => Err(format!(
-            "{}: unsupported file type (point clouds: las laz pts xyz e57; CAD: obj stl gltf glb step ifc; volumes: nrrd, or a DICOM folder)",
+            "{}: unsupported file type (point clouds: las pts xyz e57; CAD: obj stl gltf glb step ifc; volumes: nrrd, or a DICOM folder)",
             path.display()
         )),
     }

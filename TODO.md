@@ -2,7 +2,7 @@
 
 License: `MIT OR Apache-2.0` · Owner: TPT Solutions · Spec: [spec.txt](spec.txt) (Draft v0.1)
 
-> Deviations from spec.txt: dual license (spec says MIT only); Apache-2.0 deps allowed; ffmpeg stays an external process only; tpt-nova range is `>=0.1.0,<0.2.0` (spec says `>=0.4.0,<0.6.0`); math uses `glam` (f64 `DVec3`/`DMat4`/`DQuat` for precision, f32 for GPU-facing data) instead of `tpt-math`; `tpt-nova-render` is not a dependency; chrono was replaced by `time` 0.3 (RUSTSEC unmaintained advisory); an extra `tpt-nova-viz-core` crate holds the shared types; isosurfaces use marching tetrahedra rather than marching cubes (no lookup tables); spatial LOD uses octree and k-d trees; STEP and IFC are read at mesh level, not as B-rep; LAZ and E57 use the `laz` and `e57` crates rather than hand-written codecs.
+> Deviations from spec.txt: dual license (spec says MIT only); Apache-2.0 only as an alternative to MIT (Apache-only deps banned in `deny.toml`); ffmpeg stays an external process only; tpt-nova range is `>=0.1.0,<0.2.0` (spec says `>=0.4.0,<0.6.0`); math uses `glam` (f64 `DVec3`/`DMat4`/`DQuat` for precision, f32 for GPU-facing data) instead of `tpt-math`; `tpt-nova-render` is not a dependency; chrono was replaced by `time` 0.3 (RUSTSEC unmaintained advisory); an extra `tpt-nova-viz-core` crate holds the shared types; isosurfaces use marching tetrahedra rather than marching cubes (no lookup tables); spatial LOD uses octree and k-d trees; STEP and IFC are read at mesh level, not as B-rep; LAZ and E57 use the `laz` and `e57` crates rather than hand-written codecs.
 
 Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need a GPU, a window, real datasets, or B-rep kernels stay `[ ]` with a note saying why. Where an item's name says "system" or "driver" but the code provides a CPU function or trait, the note says so.
 
@@ -24,7 +24,9 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] `CONTRIBUTING.md` (issues-only contribution policy). (`CODE_OF_CONDUCT.md` and `SECURITY.md` were removed on request.)
 
 ## [x] Phase 0b: Licensing and Dependency Policy
-- [x] `deny.toml`: allow MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, BSL-1.0.
+- [x] `deny.toml`: allow MIT, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, BSL-1.0. Apache-2.0 is not allowed on its own, so Apache-only dependencies are rejected (dual `MIT OR Apache-2.0` crates pass via MIT).
+- [x] `target-lexicon` (Apache-only) replaced by the MIT fork `tpt-solutions/target-lexicon-mit` via `[patch.crates-io]`. `tpt-nova-viz-python` builds.
+- [ ] Resolve the Apache-only dependencies the ban still rejects: codespan-reporting, dpi, gethostname, gl_generator, glutin_wgl_sys, khronos_api, laz, self_cell, spirv, unicode-general-category, winit. `cargo deny check licenses` fails until they are removed. Plan: option 1, a CPU software renderer and our own UI on `tpt-window` (windowing), dropping wgpu, egui and winit. `tpt-window`'s default facade tree is MIT/Apache-dual on Windows, Linux and macOS.
 - [x] `deny.toml`: deny GPL-*, AGPL-*, LGPL-*, MPL-*, SSPL. (Anything outside the allow-list is rejected.)
 - [x] `cargo-deny` runs in CI (licenses, bans, advisories, sources). (Passes locally. Not run on GitHub yet.)
 - [x] Add `license = "MIT OR Apache-2.0"` to every crate manifest.
@@ -215,3 +217,48 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Spec's "Layer 5" naming vs. its 7 internal "Layers": rename internal ones to phases (done here).
 - [x] UI toolkit: is appfront enough, or is a lighter egui stack enough? (Decided: egui 0.38 with egui-winit and egui-wgpu, not eframe, and not appfront. appfront has no slider, colour or file widgets, and its canvas is a software framebuffer with no wgpu surface. The viewport is drawn by `tpt-nova-viz-render` into a texture on the same wgpu 30 device and shown as an egui native texture. `tpt-nova-viz-ui` is the spike. Linux windowing is on: egui-winit has the X11 and Wayland backends, without winit's Wayland client-side decorations, which pulled in the advisory crate (RUSTSEC-2026-0192). `cargo-deny` passes with no ignore entry, and `tpt-nova-viz-ui` type-checks and clippy-checks for `x86_64-unknown-linux-gnu`. Not run on a Linux display. Wayland windows get no title bar from the app, so they depend on the compositor's server-side decorations. Windows was the only platform run.)
 - [x] GPU tests skip silently without an adapter, so GitHub Actions passes them without checking. (`gpu_for_test` prints `SKIPPED` for each one. `TPT_GPU_REQUIRED=1` turns a missing adapter into a failure on a GPU machine. CI stays unchanged because its runners have no GPU, so the GPU tests are checked only on a GPU machine.)
+
+## Phase 9: Apache-only removal (CPU renderer replaces wgpu, egui, winit)
+
+Goal: `cargo deny check licenses` passes with Apache-2.0 allowed only alongside MIT. Chosen route: a CPU software renderer and our own UI, with `tpt-window` for windowing.
+
+- [x] M1. `tpt-nova-viz-soft` crate: points (1 px and discs), one-pixel lines, depth-tested two-sided triangles with Lambert and Cook-Torrance shading, screen triangles, glyphs (coverage and distance field). Ported and passing: all 20 GPU expectations for those features in `tests/gpu.rs` (no GPU, no skip). Clippy `-D warnings` clean.
+- [ ] M2. Point chunk cache and budget. **Decided (recommended): no CPU cache.** The octree LOD already bounds the points drawn per frame, so the cache's job (saving GPU uploads) does not apply. Tasks:
+  - [x] M2.1 Drop the cache tests (`cached_chunk_*`, `budget_evicts_*`) from the port, and say so in the test file. Done: the cache-specific test was removed from `tests/render_scene.rs`.
+  - [ ] M2.2 Add a per-frame point budget to the CPU point path, so large clouds stay bounded. Measure it on the reference machine in `docs/benchmarks.md`.
+- [x] M3. Volume DVR raycasting on the CPU. `SoftRenderer::render_volume` in `crates/tpt-nova-viz-soft/src/raycast.rs` follows `volume.wgsl`: trilinear sampling with a half-voxel margin, window/level, LUT interpolation, step-length opacity correction, clip plane, early termination at alpha 0.99, and a 65536-step cap. Rows run on `std::thread::scope`; output is checked identical for 1, 5 and 64 threads. The three GPU volume tests are ported (`tests/volume.rs`), plus step-length invariance and determinism tests. 30 soft-crate tests pass; clippy `-D warnings` is clean. Output is premultiplied colour with accumulated alpha, as the GPU wrote it.
+  - [x] M3.1 Parity checked on an NVIDIA RTX 3050 (`crates/tpt-nova-viz-render/tests/parity.rs`): same volume, window, step, density and clip plane. Worst channel difference 1 of 255, mean 0.006. The test is removed with the GPU crate in M7.
+  - [ ] M3.2 `tpt-nova-viz-volume/src/render.rs` is a second CPU reference (`render_dvr`, `render_slice`). Point it at `tpt-nova-viz-soft`, or delete the duplicate, so there is one raycaster.
+  - [x] M3.3 Slice view (`render_slice`) is CPU already, and the volume export path now uses the soft crate (M4).
+  - [ ] M3.4 Benchmark a 512^3 volume at 1024 x 1024 on the reference machine in `docs/benchmarks.md`. Thread-splitting is the only speed-up so far; the GPU path is expected to be much faster, so record the gap.
+  - [ ] M3.5 Decide how the viewer composites the premultiplied volume image over geometry. The GPU path drew it in the same pass; the CPU path needs an explicit composite step.
+- [x] M4. Export paths on `SoftRenderer`. Done in this step:
+  - The render crate's scene and raycast types are now re-exports of `tpt-nova-viz-soft`, so every consumer uses one set of types. Consumers did not need edits.
+  - `tpt-nova-viz-export`: `export_frame` (CPU) replaces `export_gpu_frame`. `export_capture_system` no longer takes a renderer. Module renamed `gpu_capture.rs` to `capture.rs`. Frame tests run without a GPU and no longer skip.
+  - `tpt-nova-viz-ui/src/export.rs`: PNG and JPEG exports for points, point cloud and volume render on `SoftRenderer`. The worker makes no GPU device. The viewer's export tests run without a GPU.
+  - `lookup_table` and `LUT_SIZE` moved from the GPU wrapper to the volume crate's CPU module (`render.rs`).
+  - Checked: `cargo clippy --workspace --all-targets -D warnings` and `cargo fmt --check` pass.
+  - Still on the GPU, tracked below as M4.1 to M4.4. `capture_target_system` reads the viewer's GPU target, so it goes with M5.
+  - [x] M4.1 Port the GPU consumers of `GpuRenderer` in annotate, cad and pointcloud (`render_system_gpu`, `render_scene_gpu`, `render_scene.rs`, `gpu_scene.rs`, `scene.rs`) to `SoftRenderer`. Their scene types already match.
+  - [ ] M4.2 Port the viewer's GPU tests (`scene::tests::demo_scene_draws_points_on_the_gpu`, `phantom_draws_on_the_gpu`) and the `render_volume` use in `scene.rs`. Goes with M5.
+  - [ ] M4.3 `capture_target_system` and `tpt-nova-viz-volume`'s GPU wrappers (`render_dvr_gpu`, `upload_volume`, `render_dvr_uploaded*`) have no CPU caller left once M5 lands. Delete them then.
+  - [x] M4.4 `tpt-nova-viz-pointcloud/benches/scale.rs` ported to `SoftRenderer`. It draws the same per-frame budgeted scene the viewer uses; the GPU cache mode and its stats are gone (M2). The `tpt-nova-viz-render` dev-dependency is removed.
+- [ ] M5. UI: replace egui with our own immediate-mode UI on `tpt-window` (windowing and input). **Decided (recommended): our own immediate-mode UI on `tpt-window`, with text from our own bitmap font.** `ab_glyph` is Apache-only, and a bitmap font avoids a font dependency. Tasks:
+  - [ ] M5.1 Window and event loop on `tpt-window` (`new_event_loop`, `poll_events`), with a surface that accepts our RGBA frame. Check the facade on all three platforms.
+  - [ ] M5.2 Immediate-mode widgets we use today: slider, colour picker, transfer-function editor, buttons, file dialog (`rfd` is also an Apache-only candidate, check it).
+  - [ ] M5.3 Bitmap font data for the glyph atlas, generated and licensed in-house. Feeds `ScreenGlyph` in `tpt-nova-viz-soft`.
+- [x] M6. Point-cloud input. **Decided (recommended): LAS only, read by our own reader. LAZ is dropped for now.** A LAZ decoder is a large job, and LAS covers uncompressed clouds. Done: `laz` is removed from the workspace. `.laz` files and LASzip-flagged LAS headers return `Unsupported` with the message in `LAZ_UNSUPPORTED`. Tasks:
+  - [x] M6.1 Write the LAS reader (`tpt-nova-viz-pointcloud`) without `laz`. Keep the existing LAS tests.
+  - [x] M6.2 Remove `laz` from the point-cloud loader and its test helper (`build_laz`, `laz_round_trip_matches_uncompressed_points`). Reject `.laz` with a clear `Unsupported` error, and update the CLI's supported-format message.
+  - [x] M6.3 Recorded in `docs/point-cloud-input.md`: LAZ needs a conversion to LAS first, and a LAZ decoder is the follow-up.
+- [ ] M7. Remove `tpt-nova-viz-render`, `wgpu`, `egui*`, `winit`, `pollster`, `bytemuck` and the `gpu-test` CI job. Re-run `cargo deny check licenses` with Apache-2.0 out of the allow list. After M6, the remaining rejects are: codespan-reporting, dpi, gethostname, gl_generator, glutin_wgl_sys, khronos_api, self_cell, spirv, unicode-general-category, and the GPU/UI stack (egui, epaint, naga, wgpu, winit). `arboard` and `x11rb` are also rejected now; they come in with egui and winit, so they should drop with M7.
+- [ ] M8. Decide where `tpt-raster` (dual MIT/Apache, `no_std`) fits: 2D overlays, vector text paths and image resampling for export. It needs an `allow-git` entry in `deny.toml` if it is used.
+
+Decision log:
+- `tpt-matrix` has no code. `raster` and `prism` are not on GitHub under `tpt-solutions`.
+- `tpt-window` facade is clean on Windows, Linux and macOS (checked against the Apache-only list).
+- `tpt-raster` depends on `libm` and the optional `tpt-simd` crates, both dual-licensed, and on local stubs inside its own repo.
+- Point cache (M2): no CPU cache; octree LOD bounds the work per frame (recommended and applied to M2).
+- UI (M5): our own immediate-mode UI on `tpt-window`, with our own bitmap font (recommended).
+- LAZ (M6): LAS only for now; LAZ dropped with a clear error (recommended).
+- Volume raycasting (M3): CPU DVR in `tpt-nova-viz-soft`, matching the GPU shader. Done.

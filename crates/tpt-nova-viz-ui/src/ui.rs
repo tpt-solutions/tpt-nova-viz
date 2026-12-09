@@ -183,7 +183,7 @@ pub fn viewer_ui(
                                 Slider::new(&mut state.point_size, POINT_SIZE_RANGE).suffix(" px"),
                             );
                             ui.separator();
-                            ui.label("Point cloud file (LAS, LAZ, PTS, XYZ, E57)");
+                            ui.label("Point cloud file (LAS, PTS, XYZ, E57)");
                             ui.text_edit_singleline(&mut state.cloud_path);
                             ui.horizontal(|ui| {
                                 if ui.button("Browse...").clicked() {

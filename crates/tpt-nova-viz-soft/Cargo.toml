@@ -1,0 +1,12 @@
+[package]
+name = "tpt-nova-viz-soft"
+description = "CPU software renderer for tpt-nova-viz: points, lines, depth-tested triangles, glyphs and Cook-Torrance shading into an RGBA image. No GPU, no unsafe code."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+tpt-nova-viz-core.workspace = true

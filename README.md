@@ -12,7 +12,7 @@ Where `tpt-nova-games` prioritizes real-time interactivity and `tpt-nova-sim` pr
 |---|---|
 | `tpt-nova-viz` | Root facade crate; feature flags per subsystem |
 | `tpt-nova-viz-core` | Shared f64 bounds, frustum, colour, image, view and error types |
-| `tpt-nova-viz-pointcloud` | Massive point cloud loading (LAS/LAZ/PTS/XYZ/E57), out-of-core octree builds, LOD streaming and GPU point rendering |
+| `tpt-nova-viz-pointcloud` | Massive point cloud loading (LAS/PTS/XYZ/E57), out-of-core octree builds, LOD streaming and GPU point rendering |
 | `tpt-nova-viz-cad` | CAD parsing (OBJ, glTF/GLB, STL, mesh-level STEP and IFC, planar and curved B-rep faces), assembly tools, picking, exploded view, sections, CPU and GPU rendering |
 | `tpt-nova-viz-measure` | Distance, angle, area, volume, radius and diameter measurement, with a CPU overlay |
 | `tpt-nova-viz-annotate` | 3D text, arrows, callouts, clouds, layers, and GPU text from a glyph atlas |

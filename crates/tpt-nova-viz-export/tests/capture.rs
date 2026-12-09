@@ -1,17 +1,15 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! GPU frame export. Skips (with a notice) on a machine without a GPU adapter.
+//! Frame export and capture. The frame tests run on the CPU renderer. The target tests read a GPU
+//! target and skip (with a notice) on a machine without a GPU adapter.
 use tpt_nova_ecs::World;
 use tpt_nova_viz_core::{DVec3, ViewParams};
 use tpt_nova_viz_export::{
-    capture_target_system, export_capture_system, export_gpu_frame, CaptureRequest, CaptureResult,
+    capture_target_system, export_capture_system, export_frame, CaptureRequest, CaptureResult,
 };
-use tpt_nova_viz_render::{Scene, ScenePoint};
+use tpt_nova_viz_soft::{Scene, ScenePoint};
 
 #[test]
-fn gpu_frame_is_written_as_png() {
-    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("gpu export test") else {
-        return;
-    };
+fn frame_is_written_as_png() {
     let eye = DVec3::new(0.0, 0.0, 5.0);
     let view = ViewParams {
         eye,
@@ -30,7 +28,7 @@ fn gpu_frame_is_written_as_png() {
         ..Default::default()
     };
     let path = std::env::temp_dir().join(format!("tpt-nova-viz-gpu-{}.png", std::process::id()));
-    let written = export_gpu_frame(&mut renderer, &scene, &view, 32, 32, &path).unwrap();
+    let written = export_frame(&scene, &view, 32, 32, &path).unwrap();
     assert_eq!(written, path);
     let bytes = std::fs::read(&path).unwrap();
     std::fs::remove_file(&path).ok();
@@ -39,9 +37,6 @@ fn gpu_frame_is_written_as_png() {
 
 #[test]
 fn capture_system_writes_the_requested_frame_once() {
-    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("capture system test") else {
-        return;
-    };
     let eye = DVec3::new(0.0, 0.0, 5.0);
     let view = ViewParams {
         eye,
@@ -57,12 +52,7 @@ fn capture_system_writes_the_requested_frame_once() {
     let mut world = tpt_nova_ecs::World::new();
 
     // No request: nothing happens.
-    assert!(!export_capture_system(
-        &mut world,
-        &mut renderer,
-        &scene,
-        &view
-    ));
+    assert!(!export_capture_system(&mut world, &scene, &view));
     assert!(world.resource::<CaptureResult>().is_none());
 
     let path = std::env::temp_dir().join(format!(
@@ -74,12 +64,7 @@ fn capture_system_writes_the_requested_frame_once() {
         width: 32,
         height: 32,
     });
-    assert!(export_capture_system(
-        &mut world,
-        &mut renderer,
-        &scene,
-        &view
-    ));
+    assert!(export_capture_system(&mut world, &scene, &view));
     let written = world.resource::<CaptureResult>().unwrap();
     assert_eq!(written.0.as_ref().unwrap(), &path);
     let bytes = std::fs::read(&path).unwrap();
@@ -87,18 +72,17 @@ fn capture_system_writes_the_requested_frame_once() {
     assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n", "PNG signature");
 
     // The request was consumed, so a second run writes nothing.
-    assert!(!export_capture_system(
-        &mut world,
-        &mut renderer,
-        &scene,
-        &view
-    ));
+    assert!(!export_capture_system(&mut world, &scene, &view));
 }
 
 #[test]
 fn target_capture_writes_the_frame_already_drawn_into_it() {
     let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("target capture test") else {
         return;
+    };
+    let scene = tpt_nova_viz_render::Scene {
+        background: [10, 200, 30, 255],
+        ..Default::default()
     };
     let eye = DVec3::new(0.0, 0.0, 5.0);
     let view = ViewParams {
@@ -107,10 +91,6 @@ fn target_capture_writes_the_frame_already_drawn_into_it() {
             * tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y),
         fov_y: 1.0,
         viewport_height_px: 32.0,
-    };
-    let scene = Scene {
-        background: [10, 200, 30, 255],
-        ..Default::default()
     };
     // The viewer draws into its target; the capture reads that target back.
     let target = renderer.create_render_target(32, 32).unwrap();

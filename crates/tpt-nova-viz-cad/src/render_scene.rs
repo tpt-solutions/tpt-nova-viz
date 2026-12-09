@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! GPU scene for a CAD model. Compiled with the `render` feature.
+//! Render scene for a CAD model. Compiled with the `render` feature.
 use crate::CadModel;
 use tpt_nova_ecs::World;
 use tpt_nova_viz_core::{DVec3, RgbaImage, ViewParams, VizResult};
-use tpt_nova_viz_render::{GpuRenderer, Scene, SceneTriangle, Shading};
+use tpt_nova_viz_soft::{Scene, SceneTriangle, Shading, SoftRenderer};
 
 /// Colour for a mesh whose material index is out of range: light grey.
 const FALLBACK_RGBA: [u8; 4] = [204, 204, 204, 255];
 
-/// Builds a GPU scene with every triangle of `model`, in world space (each mesh's transform is
+/// Builds a render scene with every triangle of `model`, in world space (each mesh's transform is
 /// applied). A triangle takes its material's diffuse colour, metallic and roughness. `shading`
 /// selects the model for the whole scene.
 pub fn cad_scene(model: &CadModel, shading: Shading) -> Scene {
@@ -52,13 +52,13 @@ pub fn cad_world_scene(world: &World, shading: Shading) -> Scene {
     scene
 }
 
-/// ECS system that draws every [`CadModel`] in `world` on the GPU and returns the frame.
+/// ECS system that draws every [`CadModel`] in `world` on the CPU and returns the frame.
 ///
 /// The frame is `width` x `height`, seen through `view`, and cleared to `background`. Models
 /// are drawn with their own materials, so a model with no mesh adds nothing.
 pub fn cad_render_system(
     world: &World,
-    renderer: &mut GpuRenderer,
+    renderer: &SoftRenderer,
     view: &ViewParams,
     width: u32,
     height: u32,

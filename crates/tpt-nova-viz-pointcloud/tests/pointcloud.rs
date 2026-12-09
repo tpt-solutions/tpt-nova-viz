@@ -299,88 +299,19 @@ fn streaming_systems_respect_budget_and_update_components() {
     );
 }
 
-/// Packs the raw records of `pts` (format 3) into a LASzip stream and wraps it in a LAZ file
-/// with a LASzip VLR, so the same points can be read compressed and uncompressed.
-type LasPoint = (i32, i32, i32, u16, u8, [u16; 3]);
-
-fn build_laz(pts: &[LasPoint]) -> (Vec<u8>, Vec<u8>) {
-    let plain = build_las(3, false, pts);
-    let records = &plain[227..];
-    let vlr = laz::LazVlr::from_laz_items(
-        laz::LazItemRecordBuilder::default_for_point_format_id(3, 0).unwrap(),
-    );
-    let mut payload = Vec::new();
-    vlr.write_to(&mut payload).unwrap();
-    // LASzip records absolute file offsets (the chunk table), so the compressor writes after a
-    // prefix equal to the header and VLR block that will precede the stream in the file.
-    let base = 227 + 54 + payload.len();
-    let mut out = std::io::Cursor::new(vec![0u8; base]);
-    out.set_position(base as u64);
-    {
-        let mut compressor = laz::LasZipCompressor::new(&mut out, vlr.clone()).unwrap();
-        compressor.compress_many(records).unwrap();
-        compressor.done().unwrap();
-    }
-    let stream = &out.into_inner()[base..];
-
-    let mut file = plain[..227].to_vec();
-    file[104] = 0x83;
-    file[100..104].copy_from_slice(&1u32.to_le_bytes()); // one VLR
-    file[96..100].copy_from_slice(&(base as u32).to_le_bytes());
-    let mut vlr_header = vec![0u8; 54];
-    vlr_header[2..2 + laz::LazVlr::USER_ID.len()].copy_from_slice(laz::LazVlr::USER_ID.as_bytes());
-    vlr_header[18..20].copy_from_slice(&laz::LazVlr::RECORD_ID.to_le_bytes());
-    vlr_header[20..22].copy_from_slice(&(payload.len() as u16).to_le_bytes());
-    file.extend_from_slice(&vlr_header);
-    file.extend_from_slice(&payload);
-    file.extend_from_slice(stream);
-    (file, plain)
-}
-
-fn assert_same_points(a: &[Point], b: &[Point]) {
-    assert_eq!(a.len(), b.len());
-    for (p, q) in a.iter().zip(b) {
-        assert_eq!(p.position, q.position);
-        assert_eq!(p.intensity, q.intensity);
-        assert_eq!(p.classification, q.classification);
-        assert_eq!(p.rgb, q.rgb);
-    }
-}
-
+/// LAZ is not decoded (TODO M6). A LAS header with the LASzip flag must be refused before any
+/// point data is read, with the message that says to convert the file.
 #[test]
-fn laz_round_trip_matches_uncompressed_points() {
-    let pts: Vec<LasPoint> = (0..300)
-        .map(|i| {
-            (
-                i * 37 - 5000,
-                i * 11 + 200,
-                (i * i) % 9000,
-                (i * 7) as u16,
-                (i % 8) as u8,
-                [(i * 257) as u16, (i * 129) as u16, 65535 - i as u16],
-            )
-        })
-        .collect();
-    let (laz_bytes, las_bytes) = build_laz(&pts);
-    assert!(parse_las_header(&laz_bytes).unwrap().compressed);
-    let compressed = load_points(
-        &LasLoader,
-        &mut Cursor::new(laz_bytes),
-        LoadStrategy::Streaming { batch_size: 64 },
-    )
-    .unwrap();
-    let plain = load_points(&LasLoader, &mut Cursor::new(las_bytes), LoadStrategy::Bulk).unwrap();
-    assert_eq!(compressed.len(), 300);
-    assert_same_points(&compressed, &plain);
-}
-
-#[test]
-fn laz_without_laszip_vlr_is_a_format_error() {
-    let (mut bytes, _) = build_laz(&[(1, 2, 3, 4, 0, [0, 0, 0])]);
-    bytes[100..104].copy_from_slice(&0u32.to_le_bytes()); // drop the VLR count
-    bytes[96..100].copy_from_slice(&227u32.to_le_bytes());
+fn compressed_las_is_rejected_as_unsupported() {
+    let mut bytes = build_las(3, false, &[(1, 2, 3, 4, 0, [0, 0, 0])]);
+    bytes[104] = 0x83; // LASzip flag on point format 3
     let err = load_points(&LasLoader, &mut Cursor::new(bytes), LoadStrategy::Bulk).unwrap_err();
-    assert!(matches!(err, tpt_nova_viz_core::VizError::Format(_)));
+    match err {
+        tpt_nova_viz_core::VizError::Unsupported(msg) => {
+            assert_eq!(msg, tpt_nova_viz_pointcloud::LAZ_UNSUPPORTED)
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
+    }
 }
 
 fn fixture(name: &str) -> std::path::PathBuf {
@@ -390,18 +321,14 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
-fn reference_laz_files_decode_to_the_uncompressed_reference() {
-    // The PDAL and liblas LAZ files store the same 1,065 points as the uncompressed reference.
-    let plain = load_file(&fixture("1.2-with-color.las")).unwrap();
-    assert_eq!(plain.len(), 1065);
-    for name in ["simple.laz", "liblas-generated.laz"] {
-        let laz = load_file(&fixture(name)).unwrap();
-        assert_eq!(laz.len(), 1065, "{name}");
-        assert!(laz.iter().all(|p| p.position.is_finite()), "{name}");
+fn laz_files_are_rejected_with_a_conversion_hint() {
+    match load_file(&fixture("simple.laz")).unwrap_err() {
+        tpt_nova_viz_core::VizError::Unsupported(msg) => {
+            assert!(msg.contains("convert"), "{msg}");
+            assert!(msg.contains("LAS"), "{msg}");
+        }
+        other => panic!("expected Unsupported, got {other:?}"),
     }
-    let a = load_file(&fixture("simple.laz")).unwrap();
-    let b = load_file(&fixture("liblas-generated.laz")).unwrap();
-    assert_same_points(&a, &b);
 }
 
 #[test]

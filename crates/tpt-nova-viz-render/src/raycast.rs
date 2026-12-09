@@ -14,36 +14,7 @@ use wgpu::util::DeviceExt;
 const SHADER: &str = include_str!("volume.wgsl");
 const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-/// A volume and the rendering settings, in the same units as the CPU renderer.
-#[derive(Debug, Clone, Copy)]
-pub struct RaycastParams<'a> {
-    /// Voxel counts along x, y and z.
-    pub dims: [usize; 3],
-    /// Voxel size in world units. The volume spans `dims * spacing` from the origin.
-    pub spacing: DVec3,
-    /// `dims[0] * dims[1] * dims[2]` samples, x fastest.
-    pub data: &'a [f32],
-    pub window: f32,
-    pub level: f32,
-    /// Distance between samples along each ray, in world units.
-    pub step: f64,
-    pub density: f32,
-    /// Keeps samples where `normal · p - offset >= 0`.
-    pub clip: Option<(DVec3, f64)>,
-    /// Colour and unit-step opacity at window-normalised values `i / (len - 1)`. Needs at least
-    /// two entries.
-    pub lut: &'a [[f32; 4]],
-}
-
-/// The camera for a volume render.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct RayView {
-    pub eye: DVec3,
-    pub target: DVec3,
-    pub up: DVec3,
-    /// Vertical field of view in radians.
-    pub fov_y: f64,
-}
+pub use tpt_nova_viz_soft::{RayView, RaycastParams};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]

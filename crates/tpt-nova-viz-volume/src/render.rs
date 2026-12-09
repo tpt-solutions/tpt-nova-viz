@@ -4,6 +4,21 @@
 use crate::{window_level, TransferFunction, Volume};
 use tpt_nova_viz_core::{DVec3, RgbaImage, VizError, VizResult};
 
+/// Number of entries in the transfer-function lookup table. The table is linear over the
+/// window-normalised range, so this sets the quantisation of the colour ramp.
+pub const LUT_SIZE: usize = 256;
+
+/// Samples the transfer function into the lookup table the raycasters read: colour and unit-step
+/// opacity, linear over the window-normalised range `0..=1`.
+pub fn lookup_table(tf: &TransferFunction) -> Vec<[f32; 4]> {
+    (0..LUT_SIZE)
+        .map(|i| {
+            let c = tf.evaluate(i as f32 / (LUT_SIZE - 1) as f32);
+            [c.r, c.g, c.b, c.a]
+        })
+        .collect()
+}
+
 /// Pinhole camera looking from `eye` at `target`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RayCamera {

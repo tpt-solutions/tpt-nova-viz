@@ -11,7 +11,7 @@ use crate::render_driver::{AnnotationRenderDriver, TextPath};
 use crate::vector::vector_text;
 use tpt_nova_ecs::World;
 use tpt_nova_viz_core::{Color, DVec3, RgbaImage, ViewParams, VizResult};
-use tpt_nova_viz_render::{GlyphAtlas, GpuRenderer, Scene, SceneLine, ScreenGlyph, ScreenTriangle};
+use tpt_nova_viz_soft::{GlyphAtlas, Scene, SceneLine, ScreenGlyph, ScreenTriangle, SoftRenderer};
 
 /// Scene lines for the visible annotations, in each one's style colour (with its opacity). `up`
 /// orients arrow heads. Lines are one pixel wide on the GPU, so the style's `line_width` is not
@@ -158,7 +158,7 @@ pub fn annotation_text_glyphs<'a>(
 #[allow(clippy::too_many_arguments)]
 pub fn annotation_render_system(
     world: &World,
-    renderer: &mut GpuRenderer,
+    renderer: &SoftRenderer,
     mut scene: Scene,
     atlas: &mut TextAtlas,
     font: &LabelFont,
@@ -185,7 +185,7 @@ pub fn annotation_render_system(
 #[allow(clippy::too_many_arguments)]
 pub fn annotation_render_with_driver(
     world: &World,
-    renderer: &mut GpuRenderer,
+    renderer: &SoftRenderer,
     scene: Scene,
     driver: &dyn AnnotationRenderDriver,
     atlas: &mut TextAtlas,
@@ -210,7 +210,7 @@ pub fn annotation_render_with_driver(
 #[allow(clippy::too_many_arguments)]
 pub fn annotation_render_vector_system(
     world: &World,
-    renderer: &mut GpuRenderer,
+    renderer: &SoftRenderer,
     mut scene: Scene,
     font: &LabelFont,
     view: &ViewParams,
@@ -270,8 +270,8 @@ mod tests {
     use crate::atlas::TextAtlas;
     use crate::components::{AnnotationId, AnnotationKind, AnnotationStyle};
     use crate::label::LabelFont;
-    use tpt_nova_viz_core::{DMat4, ViewParams};
-    use tpt_nova_viz_render::{gpu_for_test, Scene, ScenePoint, SceneTriangle};
+    use tpt_nova_viz_core::ViewParams;
+    use tpt_nova_viz_soft::{Scene, ScenePoint, SceneTriangle, SoftRenderer};
 
     fn polyline(points: Vec<DVec3>, visible: bool) -> Annotation {
         Annotation {
@@ -339,9 +339,7 @@ mod tests {
 
     #[test]
     fn gpu_depth_hides_the_line_behind_the_wall() {
-        let Some(mut renderer) = gpu_for_test("annotation scene lines") else {
-            return;
-        };
+        let renderer = SoftRenderer::new();
         let view = perspective_view();
         let grey = [90, 90, 90, 255];
         let wall = SceneTriangle {
@@ -358,7 +356,7 @@ mod tests {
             vec![DVec3::new(-8.0, 0.0, -2.0), DVec3::new(8.0, 0.0, -2.0)],
             true,
         );
-        let target = renderer.create_render_target(128, 128).unwrap();
+        let mut target = RgbaImage::new(128, 128);
         let background = [0, 0, 0, 255];
 
         // Line alone: drawn across the middle.
@@ -367,8 +365,8 @@ mod tests {
             lines: annotation_scene_lines([&line], DVec3::Y),
             ..Default::default()
         };
-        renderer.render_into(&target, &open, &[], &view);
-        let open_img = renderer.read_target(&target).unwrap();
+        renderer.render_into(&open, &view, &mut target).unwrap();
+        let open_img = target.clone();
         assert!(line_pixels(&open_img, 40, 88) > 0);
 
         // Same line with the wall in front: the middle is hidden, the ends are not.
@@ -378,8 +376,8 @@ mod tests {
             lines: annotation_scene_lines([&line], DVec3::Y),
             ..Default::default()
         };
-        renderer.render_into(&target, &walled, &[], &view);
-        let walled_img = renderer.read_target(&target).unwrap();
+        renderer.render_into(&walled, &view, &mut target).unwrap();
+        let walled_img = target.clone();
         assert_eq!(line_pixels(&walled_img, 40, 88), 0);
         assert!(line_pixels(&walled_img, 0, 30) > 0);
         assert!(line_pixels(&walled_img, 98, 128) > 0);
@@ -387,9 +385,7 @@ mod tests {
 
     #[test]
     fn text_is_drawn_on_the_gpu_and_hidden_by_a_wall() {
-        let Some(mut renderer) = gpu_for_test("annotation text") else {
-            return;
-        };
+        let renderer = SoftRenderer::new();
         let view = perspective_view();
         let font = LabelFont::bundled().unwrap();
         let mut atlas = TextAtlas::new(256, 256);
@@ -403,7 +399,7 @@ mod tests {
             glyph_atlas: Some(render_glyph_atlas(&atlas)),
             ..Default::default()
         };
-        let target = renderer.create_render_target(128, 128).unwrap();
+        let mut target = RgbaImage::new(128, 128);
         // Red text blends over black, so its pixels have red and no green. The grey wall has
         // equal channels, so it does not count.
         let red_text = |img: &tpt_nova_viz_core::RgbaImage| {
@@ -415,8 +411,8 @@ mod tests {
                 .count()
         };
 
-        renderer.render_into(&target, &scene, &[], &view);
-        let shown = red_text(&renderer.read_target(&target).unwrap());
+        renderer.render_into(&scene, &view, &mut target).unwrap();
+        let shown = red_text(&target.clone());
         assert!(shown > 0, "the text was not drawn");
 
         // A wall at z = 5 lies between the eye (z = 10) and the anchor at the origin.
@@ -440,8 +436,8 @@ mod tests {
                 roughness: 1.0,
             });
         }
-        renderer.render_into(&target, &scene, &[], &view);
-        let hidden = red_text(&renderer.read_target(&target).unwrap());
+        renderer.render_into(&scene, &view, &mut target).unwrap();
+        let hidden = red_text(&target.clone());
         assert_eq!(hidden, 0, "the wall did not hide the text");
     }
 

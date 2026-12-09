@@ -11,15 +11,14 @@ keywords = ["point-cloud", "lidar", "octree", "level-of-detail", "las"]
 categories = ["graphics", "science::geo"]
 
 [features]
-# Enables `pointcloud_scene`, which builds a GPU render scene from streamed clouds.
-render = ["dep:tpt-nova-viz-render"]
+# Enables `pointcloud_scene` and the render system, which draw streamed clouds on the CPU.
+render = ["dep:tpt-nova-viz-soft"]
 
 [dependencies]
 tpt-nova-viz-core.workspace = true
-tpt-nova-viz-render = { workspace = true, optional = true }
+tpt-nova-viz-soft = { workspace = true, optional = true }
 tpt-nova-ecs.workspace = true
 tpt-nova-drivers.workspace = true
-laz.workspace = true
 e57.workspace = true
 
 [[bench]]

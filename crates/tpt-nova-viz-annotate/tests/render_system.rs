@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Draws annotation entities through the ECS render system. Needs the `render` feature and a GPU
-//! adapter; prints a note and passes without one.
+//! Draws annotation entities through the ECS render system on the CPU renderer. Needs the `render`
+//! feature.
 #![cfg(feature = "render")]
 
 use tpt_nova_ecs::World;
@@ -9,8 +9,8 @@ use tpt_nova_viz_annotate::{
     AnnotationLayer, AnnotationRenderDriver, AnnotationStyle, DistanceFieldGlyphDriver, LabelFont,
     TextAtlas,
 };
-use tpt_nova_viz_core::{DMat4, DVec3, RgbaImage, ViewParams};
-use tpt_nova_viz_render::Scene;
+use tpt_nova_viz_core::{DVec3, RgbaImage, ViewParams};
+use tpt_nova_viz_soft::{Scene, SoftRenderer};
 
 const BLACK: [u8; 4] = [0, 0, 0, 255];
 
@@ -51,7 +51,7 @@ fn yellow_pixels(img: &RgbaImage) -> usize {
         .count()
 }
 
-fn render(world: &World, renderer: &mut tpt_nova_viz_render::GpuRenderer) -> RgbaImage {
+fn render(world: &World, renderer: &SoftRenderer) -> RgbaImage {
     let scene = Scene {
         background: BLACK,
         ..Default::default()
@@ -74,10 +74,7 @@ fn render(world: &World, renderer: &mut tpt_nova_viz_render::GpuRenderer) -> Rgb
 
 #[test]
 fn visible_annotation_is_drawn_and_hidden_layer_is_not() {
-    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("annotation render system test")
-    else {
-        return;
-    };
+    let renderer = SoftRenderer::new();
     let mut world = World::new();
     let entity = world.spawn();
     world.add_component(entity, annotation(1, true));
@@ -92,21 +89,19 @@ fn visible_annotation_is_drawn_and_hidden_layer_is_not() {
         },
     );
     annotation_layer_system(&mut world);
-    assert!(yellow_pixels(&render(&world, &mut renderer)) > 0);
+    assert!(yellow_pixels(&render(&world, &renderer)) > 0);
 
     world
         .get_component_mut::<AnnotationLayer>(layer)
         .unwrap()
         .visible = false;
     annotation_layer_system(&mut world);
-    assert_eq!(yellow_pixels(&render(&world, &mut renderer)), 0);
+    assert_eq!(yellow_pixels(&render(&world, &renderer)), 0);
 }
 
 #[test]
 fn distance_field_text_is_drawn_from_its_atlas() {
-    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("annotation SDF text test") else {
-        return;
-    };
+    let renderer = SoftRenderer::new();
     let mut world = World::new();
     let entity = world.spawn();
     let mut text = annotation(1, true);
@@ -127,7 +122,7 @@ fn distance_field_text_is_drawn_from_its_atlas() {
     };
     let img = annotation_render_system(
         &world,
-        &mut renderer,
+        &renderer,
         scene,
         &mut atlas,
         &font,
@@ -142,10 +137,7 @@ fn distance_field_text_is_drawn_from_its_atlas() {
 
 #[test]
 fn vector_text_is_drawn_where_the_atlas_text_is_drawn() {
-    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("annotation vector text test")
-    else {
-        return;
-    };
+    let renderer = SoftRenderer::new();
     let mut world = World::new();
     let entity = world.spawn();
     let mut text = annotation(1, true);
@@ -162,7 +154,7 @@ fn vector_text_is_drawn_where_the_atlas_text_is_drawn() {
     let mut atlas = TextAtlas::new(256, 256);
     let from_atlas = annotation_render_system(
         &world,
-        &mut renderer,
+        &renderer,
         scene(),
         &mut atlas,
         &font,
@@ -174,7 +166,7 @@ fn vector_text_is_drawn_where_the_atlas_text_is_drawn() {
     .unwrap();
     let from_vector = tpt_nova_viz_annotate::annotation_render_vector_system(
         &world,
-        &mut renderer,
+        &renderer,
         scene(),
         &font,
         &front_view(),
@@ -206,10 +198,7 @@ fn the_driver_chooses_vector_or_atlas_text() {
     use tpt_nova_viz_annotate::{
         annotation_render_with_driver, CoverageGlyphDriver, VectorGlyphDriver,
     };
-    let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("annotation driver text test")
-    else {
-        return;
-    };
+    let renderer = SoftRenderer::new();
     let mut world = World::new();
     let entity = world.spawn();
     let mut text = annotation(1, true);
@@ -222,8 +211,7 @@ fn the_driver_chooses_vector_or_atlas_text() {
         background: BLACK,
         ..Default::default()
     };
-    let draw = |renderer: &mut tpt_nova_viz_render::GpuRenderer,
-                driver: &dyn AnnotationRenderDriver| {
+    let draw = |renderer: &SoftRenderer, driver: &dyn AnnotationRenderDriver| {
         let mut atlas = driver.new_atlas(256, 256);
         annotation_render_with_driver(
             &world,
@@ -239,11 +227,11 @@ fn the_driver_chooses_vector_or_atlas_text() {
         )
         .unwrap()
     };
-    let vector = draw(&mut renderer, &VectorGlyphDriver);
-    let atlas = draw(&mut renderer, &CoverageGlyphDriver);
+    let vector = draw(&renderer, &VectorGlyphDriver);
+    let atlas = draw(&renderer, &CoverageGlyphDriver);
     let direct = tpt_nova_viz_annotate::annotation_render_vector_system(
         &world,
-        &mut renderer,
+        &renderer,
         scene(),
         &font,
         &front_view(),

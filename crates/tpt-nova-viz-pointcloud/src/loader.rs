@@ -4,7 +4,7 @@
 //! loader drivers chosen by dataset size.
 use crate::{Point, PointCloudFormat};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Cursor};
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 use tpt_nova_viz_core::{DVec3, VizError, VizResult};
 
@@ -22,10 +22,15 @@ pub trait PointLoader: Send + Sync {
     ) -> VizResult<u64>;
 }
 
+/// Message for LASzip-compressed input. LAZ is not decoded (TODO M6); the file needs converting.
+pub const LAZ_UNSUPPORTED: &str =
+    "LAZ (LASzip-compressed LAS) is not supported; convert the file to LAS first";
+
 /// Returns the loader for `format`, or `Unsupported` for formats not yet implemented.
 pub fn loader_for(format: PointCloudFormat) -> VizResult<Box<dyn PointLoader>> {
     match format {
-        PointCloudFormat::Las | PointCloudFormat::Laz => Ok(Box::new(LasLoader)),
+        PointCloudFormat::Las => Ok(Box::new(LasLoader)),
+        PointCloudFormat::Laz => Err(VizError::Unsupported(LAZ_UNSUPPORTED.into())),
         PointCloudFormat::Pts => Ok(Box::new(AsciiLoader {
             format: PointCloudFormat::Pts,
         })),
@@ -40,7 +45,7 @@ pub fn loader_for(format: PointCloudFormat) -> VizResult<Box<dyn PointLoader>> {
 
 /// Loads a point cloud from a file, choosing the reader from the extension.
 ///
-/// LAS and LAZ share one reader (the header says whether records are compressed). E57 is read
+/// LAS is read by [`LasLoader`]. LAZ is rejected with `Unsupported` (TODO M6). E57 is read
 /// through the `e57` crate, which needs the whole file, so it is loaded in one pass.
 pub fn load_file(path: &Path) -> VizResult<Vec<Point>> {
     let format = PointCloudFormat::from_path(path).ok_or_else(|| {
@@ -215,35 +220,6 @@ fn decode_las_record(h: &LasHeader, r: &[u8]) -> Point {
     }
 }
 
-/// Finds the LASzip VLR in the VLR block and builds the decoder description from it.
-fn laszip_vlr(header: &[u8], block: &[u8]) -> VizResult<laz::LazVlr> {
-    let count = le_u32(header, 100) as usize;
-    let mut at = 0usize;
-    for _ in 0..count {
-        if at + 54 > block.len() {
-            break;
-        }
-        let user = &block[at + 2..at + 18];
-        let user_end = user.iter().position(|&b| b == 0).unwrap_or(user.len());
-        let record_id = le_u16(block, at + 18);
-        let len = le_u16(block, at + 20) as usize;
-        let start = at + 54;
-        if start + len > block.len() {
-            return Err(VizError::Format("VLR runs past the header block".into()));
-        }
-        if &user[..user_end] == laz::LazVlr::USER_ID.as_bytes()
-            && record_id == laz::LazVlr::RECORD_ID
-        {
-            return laz::LazVlr::from_buffer(&block[start..start + len])
-                .map_err(|e| VizError::Format(format!("LASzip VLR: {e}")));
-        }
-        at = start + len;
-    }
-    Err(VizError::Format(
-        "compressed LAS file has no LASzip VLR".into(),
-    ))
-}
-
 /// Pulls records batch by batch from `fill` and hands decoded points to `sink`.
 fn drain_records(
     h: &LasHeader,
@@ -272,10 +248,9 @@ fn drain_records(
     Ok(read_total)
 }
 
-/// LAS 1.2/1.4 reader for point formats 0–3, uncompressed or LASzip-compressed (LAZ).
+/// LAS 1.2/1.4 reader for uncompressed point formats 0–3. Points stream in batches.
 ///
-/// LAZ data is decoded with the `laz` crate. Its decoder needs to seek to the chunk table,
-/// so the compressed point data is buffered in memory. Uncompressed data streams.
+/// LASzip-compressed files (LAZ) are rejected with `Unsupported`; see [`LAZ_UNSUPPORTED`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LasLoader;
 
@@ -303,6 +278,9 @@ impl PointLoader for LasLoader {
         full.resize(header_size, 0);
         input.read_exact(&mut full[LAS_MIN_HEADER..header_size])?;
         let h = parse_las_header(&full)?;
+        if h.compressed {
+            return Err(VizError::Unsupported(LAZ_UNSUPPORTED.into()));
+        }
         let vlr_len = (h.offset_to_points as usize)
             .checked_sub(header_size)
             .ok_or_else(|| {
@@ -314,39 +292,16 @@ impl PointLoader for LasLoader {
             .map_err(|e| VizError::Format(format!("truncated VLR block: {e}")))?;
 
         let per_batch = batch.clamp(1, 1 << 20);
-        if h.compressed {
-            let vlr = laszip_vlr(&full, &vlr_block)?;
-            // LASzip stores its chunk table at an absolute file offset, so the decoder gets the
-            // whole file (header and VLRs included), positioned at the first point record.
-            let mut file = full;
-            file.extend_from_slice(&vlr_block);
-            input.read_to_end(&mut file)?;
-            let mut source = Cursor::new(file);
-            source.set_position(h.offset_to_points as u64);
-            let mut decoder = laz::LasZipDecompressor::new(source, vlr)
-                .map_err(|e| VizError::Format(format!("LASzip decoder: {e}")))?;
-            drain_records(
-                &h,
-                per_batch,
-                &mut |out| {
-                    decoder
-                        .decompress_many(out)
-                        .map_err(|e| VizError::Format(format!("LASzip decode: {e}")))
-                },
-                sink,
-            )
-        } else {
-            drain_records(
-                &h,
-                per_batch,
-                &mut |out| {
-                    input
-                        .read_exact(out)
-                        .map_err(|e| VizError::Format(format!("truncated point data: {e}")))
-                },
-                sink,
-            )
-        }
+        drain_records(
+            &h,
+            per_batch,
+            &mut |out| {
+                input
+                    .read_exact(out)
+                    .map_err(|e| VizError::Format(format!("truncated point data: {e}")))
+            },
+            sink,
+        )
     }
 }
 
@@ -508,6 +463,9 @@ mod tests {
             loader_for(PointCloudFormat::E57),
             Err(VizError::Unsupported(_))
         ));
-        assert!(loader_for(PointCloudFormat::Laz).is_ok());
+        assert!(matches!(
+            loader_for(PointCloudFormat::Laz),
+            Err(VizError::Unsupported(msg)) if msg == LAZ_UNSUPPORTED
+        ));
     }
 }

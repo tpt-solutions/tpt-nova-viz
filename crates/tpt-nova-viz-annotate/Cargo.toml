@@ -11,13 +11,13 @@ keywords = ["annotation", "markup", "callout", "layers", "json"]
 categories = ["graphics", "gui"]
 
 [features]
-# Enables `annotation_scene_lines`, which turns annotations into GPU scene lines.
-render = ["dep:tpt-nova-viz-render"]
+# Enables the render systems, which draw annotations with the CPU renderer.
+render = ["dep:tpt-nova-viz-soft"]
 
 [dependencies]
 tpt-nova-viz-core.workspace = true
 tpt-nova-ecs.workspace = true
-tpt-nova-viz-render = { workspace = true, optional = true }
+tpt-nova-viz-soft = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 skrifa = "0.50.0"

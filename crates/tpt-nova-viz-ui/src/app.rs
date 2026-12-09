@@ -266,7 +266,7 @@ impl Gfx {
                 self.cloud_browse = Some(spawn_pick(move || {
                     let mut dialog = rfd::FileDialog::new()
                         .set_title("Choose a point cloud")
-                        .add_filter("Point clouds", &["las", "laz", "pts", "xyz", "e57"]);
+                        .add_filter("Point clouds", &["las", "pts", "xyz", "e57"]);
                     if let Some(dir) = Path::new(&start).parent().filter(|d| d.is_dir()) {
                         dialog = dialog.set_directory(dir);
                     }

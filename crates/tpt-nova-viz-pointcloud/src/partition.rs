@@ -81,7 +81,7 @@ fn flat(cell: [usize; 3], grid: [usize; 3]) -> usize {
 
 /// Partitions the point file at `path` into bucket files under `work_dir`.
 ///
-/// The format comes from the extension. LAS, LAZ, PTS and XYZ stream. E57 is not supported here,
+/// The format comes from the extension. LAS, PTS and XYZ stream. LAZ is rejected (TODO M6). E57 is not supported here,
 /// because its reader needs the whole file.
 pub fn partition_file(
     path: &Path,

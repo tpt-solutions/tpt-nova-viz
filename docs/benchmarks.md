@@ -13,7 +13,7 @@ Machine: Intel Core i5-13500, 16 GB RAM, Windows 11. Discrete GPU: NVIDIA GeForc
 | k-d tree LOD selection | same | 0.009 ms |
 | Isosurface, 256³ sphere field (marching tetrahedra) | `cargo bench -p tpt-nova-viz-volume --bench isosurface` | 620 ms, 27.1 M voxels/s, 905,232 triangles |
 
-Not yet measured: LAZ and E57 decode throughput.
+Not yet measured: E57 decode throughput. LAZ is not decoded (TODO M6).
 
 ### Scale run (`tpt-nova-viz-pointcloud`, bench `scale`)
 
