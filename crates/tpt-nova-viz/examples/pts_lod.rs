@@ -3,14 +3,14 @@
 //! points the octree draws from near and far views. Run with
 //! `cargo run -p tpt-nova-viz --example pts_lod -- [path/to/scan.pts]`.
 use std::path::PathBuf;
-use tpt_nova_viz::core::{DMat4, DVec3, ViewParams, VizResult};
+use tpt_nova_viz::core::{DVec3, ViewParams, VizResult};
 use tpt_nova_viz::pointcloud::{load_file, LodSettings, Octree};
 
 /// A perspective view from `eye` towards the origin, 60 degree vertical field of view, 720 px.
 fn view_from(eye: DVec3) -> ViewParams {
     let fov_y = 60f64.to_radians();
-    let proj = DMat4::perspective_rh(fov_y, 16.0 / 9.0, 0.01, 1000.0);
-    let view = DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
+    let proj = tpt_nova_viz_core::compat::perspective_rh(fov_y, 16.0 / 9.0, 0.01, 1000.0);
+    let view = tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
     ViewParams {
         eye,
         view_proj: proj * view,

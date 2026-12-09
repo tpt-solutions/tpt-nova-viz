@@ -2,7 +2,7 @@
 //! What the viewer shows: a demo point grid, a synthetic volume, their cameras, and the state
 //! the controls change.
 use std::ops::RangeInclusive;
-use tpt_nova_viz_core::{Aabb, DMat4, DVec3, ViewParams, VizResult};
+use tpt_nova_viz_core::{Aabb, DVec3, ViewParams, VizResult};
 use tpt_nova_viz_pointcloud::{LodSettings, Octree};
 use tpt_nova_viz_render::{Scene, ScenePoint};
 use tpt_nova_viz_volume::{Axis, RayCamera, RenderOptions, TransferFunction, Volume};
@@ -278,8 +278,9 @@ pub fn camera_for_bounds(bounds: &Aabb, width: u32, height: u32) -> ViewParams {
     let fov_y = 45f64.to_radians();
     let eye = center + DVec3::new(0.0, 0.0, radius / (fov_y * 0.5).sin() * 1.1);
     let aspect = f64::from(width.max(1)) / f64::from(height.max(1));
-    let proj = DMat4::perspective_rh_gl(fov_y, aspect, radius * 0.01, radius * 100.0);
-    let view = DMat4::look_at_rh(eye, center, DVec3::Y);
+    let proj =
+        tpt_nova_viz_core::compat::perspective_rh_gl(fov_y, aspect, radius * 0.01, radius * 100.0);
+    let view = tpt_nova_viz_core::compat::look_at_rh(eye, center, DVec3::Y);
     ViewParams {
         eye,
         view_proj: proj * view,
@@ -294,8 +295,8 @@ pub fn camera(width: u32, height: u32) -> ViewParams {
     let eye = DVec3::new(0.0, 0.0, 6.0);
     let fov_y = 45f64.to_radians();
     let aspect = f64::from(width.max(1)) / f64::from(height.max(1));
-    let proj = DMat4::perspective_rh_gl(fov_y, aspect, 0.1, 100.0);
-    let view = DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
+    let proj = tpt_nova_viz_core::compat::perspective_rh_gl(fov_y, aspect, 0.1, 100.0);
+    let view = tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y);
     ViewParams {
         eye,
         view_proj: proj * view,

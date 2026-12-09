@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! GPU frame export. Skips (with a notice) on a machine without a GPU adapter.
 use tpt_nova_ecs::World;
-use tpt_nova_viz_core::{DMat4, DVec3, ViewParams};
+use tpt_nova_viz_core::{DVec3, ViewParams};
 use tpt_nova_viz_export::{
     capture_target_system, export_capture_system, export_gpu_frame, CaptureRequest, CaptureResult,
 };
@@ -15,8 +15,8 @@ fn gpu_frame_is_written_as_png() {
     let eye = DVec3::new(0.0, 0.0, 5.0);
     let view = ViewParams {
         eye,
-        view_proj: DMat4::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
-            * DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y),
+        view_proj: tpt_nova_viz_core::compat::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
+            * tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y),
         fov_y: 1.0,
         viewport_height_px: 32.0,
     };
@@ -45,8 +45,8 @@ fn capture_system_writes_the_requested_frame_once() {
     let eye = DVec3::new(0.0, 0.0, 5.0);
     let view = ViewParams {
         eye,
-        view_proj: DMat4::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
-            * DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y),
+        view_proj: tpt_nova_viz_core::compat::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
+            * tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y),
         fov_y: 1.0,
         viewport_height_px: 32.0,
     };
@@ -103,8 +103,8 @@ fn target_capture_writes_the_frame_already_drawn_into_it() {
     let eye = DVec3::new(0.0, 0.0, 5.0);
     let view = ViewParams {
         eye,
-        view_proj: DMat4::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
-            * DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y),
+        view_proj: tpt_nova_viz_core::compat::perspective_rh_gl(1.0, 1.0, 0.1, 100.0)
+            * tpt_nova_viz_core::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y),
         fov_y: 1.0,
         viewport_height_px: 32.0,
     };

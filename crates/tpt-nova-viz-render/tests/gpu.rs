@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! GPU tests. Each one skips (and says so on stderr) when no adapter is available.
-use tpt_nova_viz_core::{DMat4, DVec3, ViewParams};
+use tpt_nova_viz_core::{DVec3, ViewParams};
 use tpt_nova_viz_render::{GpuRenderer, Scene, SceneLine, ScenePoint, SceneTriangle};
 
 const BG: [u8; 4] = [10, 20, 30, 255];
@@ -36,8 +36,8 @@ fn renderer() -> Option<Serial> {
 /// A perspective camera at `eye` looking at `target`, with GL-style projection like the
 /// camera crate uses.
 fn camera(eye: DVec3, target: DVec3) -> ViewParams {
-    let view = DMat4::look_at_rh(eye, target, DVec3::Y);
-    let proj = DMat4::perspective_rh_gl(1.0, 1.0, 0.1, 100.0);
+    let view = tpt_nova_viz_core::compat::look_at_rh(eye, target, DVec3::Y);
+    let proj = tpt_nova_viz_core::compat::perspective_rh_gl(1.0, 1.0, 0.1, 100.0);
     ViewParams {
         eye,
         view_proj: proj * view,
