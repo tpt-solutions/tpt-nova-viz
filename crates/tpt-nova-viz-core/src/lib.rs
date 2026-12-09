@@ -14,6 +14,7 @@ mod occlusion;
 mod raster;
 mod view;
 
+pub mod compat;
 pub use aabb::Aabb;
 pub use color::Color;
 pub use error::{VizError, VizResult};
