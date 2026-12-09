@@ -7,6 +7,11 @@ updates:
     groups:
       minor-and-patch:
         update-types: [minor, patch]
+    ignore:
+      # egui-wgpu 0.38 is built on wgpu 30. Moving wgpu to 31 breaks the viewer until egui-wgpu
+      # follows, so keep wgpu on 30 until then.
+      - dependency-name: "wgpu"
+        update-types: ["version-update:semver-major"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
