@@ -122,7 +122,7 @@ mod tests {
 
     fn ortho_2d() -> DMat4 {
         // Maps x, y in [0, 10] onto NDC [-1, 1]; z is ignored.
-        DMat4::orthographic_rh(0.0, 10.0, 0.0, 10.0, -1.0, 1.0)
+        crate::compat::orthographic_rh(0.0, 10.0, 0.0, 10.0, -1.0, 1.0)
     }
 
     #[test]
@@ -136,8 +136,8 @@ mod tests {
 
     #[test]
     fn points_behind_the_eye_are_not_projected() {
-        let proj = DMat4::perspective_rh(1.0, 1.0, 0.1, 100.0);
-        let view = DMat4::look_at_rh(DVec3::ZERO, DVec3::NEG_Z, DVec3::Y);
+        let proj = crate::compat::perspective_rh(1.0, 1.0, 0.1, 100.0);
+        let view = crate::compat::look_at_rh(DVec3::ZERO, DVec3::NEG_Z, DVec3::Y);
         let vp = proj * view;
         assert!(project_to_pixels(vp, DVec3::new(0.0, 0.0, 5.0), 10, 10).is_none());
         assert!(project_to_pixels(vp, DVec3::new(0.0, 0.0, -5.0), 10, 10).is_some());

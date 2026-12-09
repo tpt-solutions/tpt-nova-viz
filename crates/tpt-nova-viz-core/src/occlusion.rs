@@ -303,15 +303,14 @@ fn cell_edge(i: usize, n: usize) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::DMat4;
 
     /// Camera at +Z looking at the origin, 60 degree vertical field of view.
     fn view() -> ViewParams {
         let eye = DVec3::new(0.0, 0.0, 10.0);
         ViewParams {
             eye,
-            view_proj: DMat4::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e4)
-                * DMat4::look_at_rh(eye, DVec3::ZERO, DVec3::Y),
+            view_proj: crate::compat::perspective_rh(60f64.to_radians(), 1.0, 0.1, 1e4)
+                * crate::compat::look_at_rh(eye, DVec3::ZERO, DVec3::Y),
             fov_y: 60f64.to_radians(),
             viewport_height_px: 512.0,
         }
@@ -397,8 +396,8 @@ mod tests {
     #[test]
     fn an_orthographic_view_culls_nothing() {
         let mut v = view();
-        v.view_proj = DMat4::orthographic_rh(-10.0, 10.0, -10.0, 10.0, 0.1, 100.0)
-            * DMat4::look_at_rh(DVec3::new(0.0, 0.0, 10.0), DVec3::ZERO, DVec3::Y);
+        v.view_proj = crate::compat::orthographic_rh(-10.0, 10.0, -10.0, 10.0, 0.1, 100.0)
+            * crate::compat::look_at_rh(DVec3::new(0.0, 0.0, 10.0), DVec3::ZERO, DVec3::Y);
         let map = OcclusionMap::build(&wall(5.0, 50.0), &v, 64);
         assert!(!map.occludes(&boxed(DVec3::new(0.0, 0.0, -5.0), 0.5)));
     }
