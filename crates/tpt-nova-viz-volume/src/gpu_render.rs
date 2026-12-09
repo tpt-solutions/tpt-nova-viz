@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! GPU direct volume rendering entry point. The shading is done in `tpt-nova-viz-render`; this
 //! module turns a [`TransferFunction`] into the lookup table that shader reads.
-use crate::render::{ClipPlane, RayCamera, RenderOptions};
+use crate::render::{lookup_table, ClipPlane, RayCamera, RenderOptions};
 use crate::{TransferFunction, Volume};
 use tpt_nova_viz_core::{RgbaImage, VizResult};
 use tpt_nova_viz_render::{GpuRenderer, RayView, RaycastParams, RenderTarget};
 
 pub use tpt_nova_viz_render::GpuVolume;
-
-/// Number of entries in the transfer-function lookup table. The table is linear over the
-/// window-normalised range, so this sets the quantisation of the colour ramp.
-pub const LUT_SIZE: usize = 256;
 
 /// Renders `volume` on the GPU with the same inputs as the CPU `render_dvr`.
 ///
@@ -101,15 +97,6 @@ fn uploaded_params<'a>(
             .map(|ClipPlane { normal, offset }| (normal, offset)),
         lut,
     }
-}
-
-fn lookup_table(tf: &TransferFunction) -> Vec<[f32; 4]> {
-    (0..LUT_SIZE)
-        .map(|i| {
-            let c = tf.evaluate(i as f32 / (LUT_SIZE - 1) as f32);
-            [c.r, c.g, c.b, c.a]
-        })
-        .collect()
 }
 
 fn ray_view(camera: &RayCamera) -> RayView {

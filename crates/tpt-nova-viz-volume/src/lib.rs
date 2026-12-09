@@ -24,13 +24,13 @@ pub use components::{
 pub use dicom::{load_dicom_dir, load_dicom_slices, DicomInfo};
 pub use gpu_render::{
     render_dvr_gpu, render_dvr_uploaded, render_dvr_uploaded_into, upload_volume, GpuVolume,
-    LUT_SIZE,
 };
 pub use isosurface::{extract_isosurface, IsoMesh};
 pub use loader::{load_raw, load_volume, parse_raw_format, source_for_path};
 pub use nrrd::{load_nrrd, parse_nrrd};
 pub use render::{
-    render_dvr, render_dvr_region, render_slice, Axis, ClipPlane, RayCamera, RenderOptions,
+    lookup_table, render_dvr, render_dvr_region, render_slice, Axis, ClipPlane, RayCamera,
+    RenderOptions, LUT_SIZE,
 };
 pub use transfer::{window_level, Curve};
 pub use upload_system::{volume_upload_system, GpuVolumes, VolumeUploadReport};

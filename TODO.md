@@ -229,10 +229,20 @@ Goal: `cargo deny check licenses` passes with Apache-2.0 allowed only alongside 
 - [x] M3. Volume DVR raycasting on the CPU. `SoftRenderer::render_volume` in `crates/tpt-nova-viz-soft/src/raycast.rs` follows `volume.wgsl`: trilinear sampling with a half-voxel margin, window/level, LUT interpolation, step-length opacity correction, clip plane, early termination at alpha 0.99, and a 65536-step cap. Rows run on `std::thread::scope`; output is checked identical for 1, 5 and 64 threads. The three GPU volume tests are ported (`tests/volume.rs`), plus step-length invariance and determinism tests. 30 soft-crate tests pass; clippy `-D warnings` is clean. Output is premultiplied colour with accumulated alpha, as the GPU wrote it.
   - [x] M3.1 Parity checked on an NVIDIA RTX 3050 (`crates/tpt-nova-viz-render/tests/parity.rs`): same volume, window, step, density and clip plane. Worst channel difference 1 of 255, mean 0.006. The test is removed with the GPU crate in M7.
   - [ ] M3.2 `tpt-nova-viz-volume/src/render.rs` is a second CPU reference (`render_dvr`, `render_slice`). Point it at `tpt-nova-viz-soft`, or delete the duplicate, so there is one raycaster.
-  - [ ] M3.3 Slice view (`render_slice`) and the volume export path still use the GPU crate. Move them to the soft crate (ties into M4).
+  - [x] M3.3 Slice view (`render_slice`) is CPU already, and the volume export path now uses the soft crate (M4).
   - [ ] M3.4 Benchmark a 512^3 volume at 1024 x 1024 on the reference machine in `docs/benchmarks.md`. Thread-splitting is the only speed-up so far; the GPU path is expected to be much faster, so record the gap.
   - [ ] M3.5 Decide how the viewer composites the premultiplied volume image over geometry. The GPU path drew it in the same pass; the CPU path needs an explicit composite step.
-- [ ] M4. Export paths (`tpt-nova-viz-export`, `tpt-nova-viz-ui/src/export.rs`) on `SoftRenderer`. Remove the lavapipe-only GPU tests with them.
+- [x] M4. Export paths on `SoftRenderer`. Done in this step:
+  - The render crate's scene and raycast types are now re-exports of `tpt-nova-viz-soft`, so every consumer uses one set of types. Consumers did not need edits.
+  - `tpt-nova-viz-export`: `export_frame` (CPU) replaces `export_gpu_frame`. `export_capture_system` no longer takes a renderer. Module renamed `gpu_capture.rs` to `capture.rs`. Frame tests run without a GPU and no longer skip.
+  - `tpt-nova-viz-ui/src/export.rs`: PNG and JPEG exports for points, point cloud and volume render on `SoftRenderer`. The worker makes no GPU device. The viewer's export tests run without a GPU.
+  - `lookup_table` and `LUT_SIZE` moved from the GPU wrapper to the volume crate's CPU module (`render.rs`).
+  - Checked: `cargo clippy --workspace --all-targets -D warnings` and `cargo fmt --check` pass.
+  - Still on the GPU, tracked below as M4.1 to M4.4. `capture_target_system` reads the viewer's GPU target, so it goes with M5.
+  - [ ] M4.1 Port the GPU consumers of `GpuRenderer` in annotate, cad and pointcloud (`render_system_gpu`, `render_scene_gpu`, `render_scene.rs`, `gpu_scene.rs`, `scene.rs`) to `SoftRenderer`. Their scene types already match.
+  - [ ] M4.2 Port the viewer's GPU tests (`scene::tests::demo_scene_draws_points_on_the_gpu`, `phantom_draws_on_the_gpu`) and the `render_volume` use in `scene.rs`. Goes with M5.
+  - [ ] M4.3 `capture_target_system` and `tpt-nova-viz-volume`'s GPU wrappers (`render_dvr_gpu`, `upload_volume`, `render_dvr_uploaded*`) have no CPU caller left once M5 lands. Delete them then.
+  - [ ] M4.4 `tpt-nova-viz-pointcloud/benches/scale.rs` still builds a `GpuRenderer`. Port it, so the benchmark measures the path the viewer uses.
 - [ ] M5. UI: replace egui with our own immediate-mode UI on `tpt-window` (windowing and input). **Decided (recommended): our own immediate-mode UI on `tpt-window`, with text from our own bitmap font.** `ab_glyph` is Apache-only, and a bitmap font avoids a font dependency. Tasks:
   - [ ] M5.1 Window and event loop on `tpt-window` (`new_event_loop`, `poll_events`), with a surface that accepts our RGBA frame. Check the facade on all three platforms.
   - [ ] M5.2 Immediate-mode widgets we use today: slider, colour picker, transfer-function editor, buttons, file dialog (`rfd` is also an Apache-only candidate, check it).

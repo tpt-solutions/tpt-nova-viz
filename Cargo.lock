@@ -2836,6 +2836,7 @@ dependencies = [
  "tpt-nova-viz-cad",
  "tpt-nova-viz-core",
  "tpt-nova-viz-render",
+ "tpt-nova-viz-soft",
 ]
 
 [[package]]
@@ -2908,6 +2909,7 @@ dependencies = [
  "tpt-nova-viz-measure",
  "tpt-nova-viz-pointcloud",
  "tpt-nova-viz-render",
+ "tpt-nova-viz-soft",
  "tpt-nova-viz-volume",
  "wgpu",
  "winit",

@@ -16,108 +16,15 @@ pub const TARGET_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// wgpu requires each row copied to a buffer to be a multiple of this many bytes.
 const COPY_ROW_ALIGN: u32 = 256;
 
-/// A point in world space. `size` is the edge of its square in pixels; 1 draws a single pixel.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ScenePoint {
-    pub position: DVec3,
-    pub color: [u8; 4],
-    pub size: f32,
-}
+pub use tpt_nova_viz_soft::{
+    GlyphAtlas, Scene, SceneLine, ScenePoint, SceneTriangle, ScreenGlyph, ScreenTriangle, Shading,
+};
 
-/// A one-pixel line segment, in world space.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SceneLine {
-    pub a: DVec3,
-    pub b: DVec3,
-    pub color: [u8; 4],
-}
-
-/// A triangle in world space. It is shaded flat (one normal from its winding) and drawn
-/// two-sided.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct SceneTriangle {
-    pub corners: [DVec3; 3],
-    pub color: [u8; 4],
-    /// Metallic and roughness in `0..=1`. Used when the scene's shading is [`Shading::Pbr`].
-    pub metallic: f32,
-    pub roughness: f32,
-}
-
-/// Everything one frame draws.
-#[derive(Debug, Clone, Default)]
-pub struct Scene {
-    /// Clear colour, as RGBA8.
-    pub background: [u8; 4],
-    pub points: Vec<ScenePoint>,
-    pub lines: Vec<SceneLine>,
-    pub triangles: Vec<SceneTriangle>,
-    /// How triangles are shaded. Points and lines are never lit.
-    pub shading: Shading,
-    /// Text glyphs, drawn after the geometry. Not drawn unless `glyph_atlas` is set.
-    pub glyphs: Vec<ScreenGlyph>,
-    /// The atlas the glyphs read. It is uploaded each frame it is used.
-    pub glyph_atlas: Option<GlyphAtlas>,
-    /// Screen-space triangles, such as vector text. Drawn after the geometry and before the glyphs.
-    pub screen_triangles: Vec<ScreenTriangle>,
-}
-
-/// Coverage for text glyphs: one byte per texel, row by row. A glyph reads the texels of its
-/// bitmap, so it is drawn at one texel per pixel.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct GlyphAtlas {
-    pub width: u32,
-    pub height: u32,
-    /// One byte per texel, row by row. With `distance_field` set, the byte is a signed distance
-    /// remapped so that 128 lies on the glyph's edge, and the glyph is drawn with a smooth edge.
-    pub coverage: Vec<u8>,
-    /// Whether `coverage` holds a distance field rather than coverage.
-    pub distance_field: bool,
-}
-
-/// One glyph, drawn screen-aligned over a world point. It is depth-tested like the scene's
-/// geometry, so it is hidden by solid triangles in front of its anchor, and it does not write
-/// depth.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ScreenGlyph {
-    pub anchor: DVec3,
-    /// Offset from the projected anchor in pixels, with y down.
-    pub offset: [f32; 2],
-    /// Size in pixels. The glyph's bitmap in the atlas has the same size.
-    pub size: [f32; 2],
-    /// Top-left texel of the glyph's bitmap in the atlas.
-    pub atlas_origin: [f32; 2],
-    pub color: [u8; 4],
-}
-
-/// One triangle drawn screen-aligned over a world point, such as a piece of vector text. Its corners
-/// are pixel offsets from the projected anchor (y down), so the triangle keeps its size on screen.
-/// Like a glyph, it is depth-tested and does not write depth.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ScreenTriangle {
-    pub anchor: DVec3,
-    pub corners: [[f32; 2]; 3],
-    pub color: [u8; 4],
-}
-
-/// Triangle shading.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
-pub enum Shading {
-    /// Two-sided Lambert with a fixed light and ambient term.
-    #[default]
-    Lambert,
-    /// Cook-Torrance GGX, the same model as the CPU `PbrModel` in `tpt-nova-viz-cad`, with a
-    /// fixed directional light and no ambient term. Each triangle's `metallic` and `roughness`
-    /// apply to its own surface. The triangle colour is the base colour.
-    Pbr,
-}
-
-impl Shading {
-    /// Packs the mode for the shader: `[unused, unused, pbr flag, unused]`.
-    fn uniform(self) -> [f32; 4] {
-        match self {
-            Shading::Lambert => [0.0; 4],
-            Shading::Pbr => [0.0, 0.0, 1.0, 0.0],
-        }
+/// The shader's surface uniform for a shading mode: `[unused, unused, pbr flag, unused]`.
+fn shading_uniform(shading: Shading) -> [f32; 4] {
+    match shading {
+        Shading::Lambert => [0.0; 4],
+        Shading::Pbr => [0.0, 0.0, 1.0, 0.0],
     }
 }
 
@@ -198,7 +105,7 @@ impl Vertex {
 struct Uniforms {
     view_proj: [[f32; 4]; 4],
     viewport: [f32; 4],
-    /// Triangle shading; see [`Shading::uniform`].
+    /// Triangle shading; see [`Shading`].
     surface: [f32; 4],
 }
 
@@ -847,7 +754,7 @@ impl GpuRenderer {
         // Maps positions given relative to `offset` to clip space. Vertices are stored relative
         // to a world point (the eye for the scene, the chunk origin for chunks), so `offset` is
         // that point.
-        let surface = scene.shading.uniform();
+        let surface = shading_uniform(scene.shading);
         let uniform_for = |offset: DVec3| {
             let m = (depth_fix * view.view_proj * DMat4::from_translation(offset)).as_mat4();
             Uniforms {

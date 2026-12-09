@@ -10,11 +10,9 @@ readme = "README.md"
 
 [dependencies]
 tpt-nova-viz-core.workspace = true
+tpt-nova-viz-soft = { path = "../tpt-nova-viz-soft" }
 glam.workspace = true
 wgpu.workspace = true
 bytemuck.workspace = true
 pollster.workspace = true
 
-[dev-dependencies]
-# Parity check between the GPU raycaster and the CPU one (tests/parity.rs). Removed with the GPU crate (M7).
-tpt-nova-viz-soft = { path = "../tpt-nova-viz-soft" }

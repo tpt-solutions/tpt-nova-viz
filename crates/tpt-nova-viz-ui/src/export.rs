@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Saves the viewer's current view to an image file at any size. The worker thread makes its own
-//! GPU renderer and draws there, so a large export does not stall the window.
+//! Saves the viewer's current view to an image file at any size. The export draws on the CPU, in
+//! a worker thread, so it needs no GPU and does not stall the window.
 use crate::scene::{
     camera, camera_for_bounds, cloud_scene, demo_scene, volume_camera, volume_options, ViewMode,
     ViewerState, CLOUD_POINT_BUDGET,
@@ -11,9 +11,8 @@ use tpt_nova_viz_core::Aabb;
 use tpt_nova_viz_core::{RgbaImage, VizError, VizResult};
 use tpt_nova_viz_export::{spawn_export, write_image, ExportHandle};
 use tpt_nova_viz_pointcloud::Octree;
-use tpt_nova_viz_render::GpuRenderer;
-use tpt_nova_viz_volume::render_slice;
-use tpt_nova_viz_volume::{render_dvr_uploaded_into, upload_volume, Volume};
+use tpt_nova_viz_soft::{RayView, RaycastParams, SoftRenderer};
+use tpt_nova_viz_volume::{lookup_table, render_slice, Volume};
 
 /// What an export draws: the point grid, or the volume with the state's transfer function and
 /// window settings.
@@ -45,12 +44,7 @@ impl ExportContent {
 }
 
 /// Draws `content` at `width` by `height` pixels on `renderer`.
-fn render_content(
-    renderer: &mut GpuRenderer,
-    content: &ExportContent,
-    width: u32,
-    height: u32,
-) -> VizResult<RgbaImage> {
+fn render_content(content: &ExportContent, width: u32, height: u32) -> VizResult<RgbaImage> {
     match content {
         ExportContent::Slice(volume, state) => Ok(render_slice(
             volume,
@@ -66,26 +60,36 @@ fn render_content(
             let origin = bounds.center();
             let (scene, _) =
                 cloud_scene(octree, &view, origin, state.point_size, CLOUD_POINT_BUDGET);
-            renderer.render(&scene, &view, width, height)
+            SoftRenderer::new().render(&scene, &view, width, height)
         }
-        ExportContent::Points(state) => renderer.render(
+        ExportContent::Points(state) => SoftRenderer::new().render(
             &demo_scene(state.point_size),
             &camera(width, height),
             width,
             height,
         ),
         ExportContent::Volume(volume, state) => {
-            let uploaded = upload_volume(renderer, volume)?;
-            let target = renderer.create_render_target(width, height)?;
-            render_dvr_uploaded_into(
-                renderer,
-                &target,
-                &uploaded,
-                &state.transfer,
-                &volume_camera(),
-                &volume_options(state),
-            )?;
-            renderer.read_target(&target)
+            let lut = lookup_table(&state.transfer);
+            let opts = volume_options(state);
+            let cam = volume_camera();
+            let params = RaycastParams {
+                dims: volume.dims,
+                spacing: volume.spacing,
+                data: &volume.data,
+                window: opts.window,
+                level: opts.level,
+                step: opts.step,
+                density: opts.density,
+                clip: opts.clip.map(|clip| (clip.normal, clip.offset)),
+                lut: &lut,
+            };
+            let view = RayView {
+                eye: cam.eye,
+                target: cam.target,
+                up: cam.up,
+                fov_y: cam.fov_y,
+            };
+            SoftRenderer::new().render_volume(&params, &view, width, height)
         }
     }
 }
@@ -106,8 +110,7 @@ pub fn start_export(
     let path = PathBuf::from(path.trim());
     Ok(spawn_export(move |control| {
         control.check()?;
-        let mut renderer = GpuRenderer::new()?;
-        let image = render_content(&mut renderer, &content, width, height)?;
+        let image = render_content(&content, width, height)?;
         control.check()?;
         write_image(&image, &path)?;
         Ok(path)

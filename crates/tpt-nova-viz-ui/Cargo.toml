@@ -13,6 +13,7 @@ publish = false
 tpt-nova-viz-core.workspace = true
 tpt-nova-viz-render.workspace = true
 tpt-nova-viz-volume.workspace = true
+tpt-nova-viz-soft.workspace = true
 tpt-nova-viz-export.workspace = true
 tpt-nova-viz-measure.workspace = true
 tpt-nova-viz-pointcloud.workspace = true

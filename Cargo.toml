@@ -36,6 +36,7 @@ tpt-nova-viz-volume = { path = "crates/tpt-nova-viz-volume", version = "0.1.0" }
 tpt-nova-viz-camera = { path = "crates/tpt-nova-viz-camera", version = "0.1.0" }
 tpt-nova-viz-export = { path = "crates/tpt-nova-viz-export", version = "0.1.0" }
 tpt-nova-viz-render = { path = "crates/tpt-nova-viz-render", version = "0.1.0" }
+tpt-nova-viz-soft = { path = "crates/tpt-nova-viz-soft", version = "0.1.0" }
 
 # Upstream tpt-nova, pinned to a commit so a fresh clone builds the same code.
 # Bump the rev deliberately; both crates must come from the same rev.

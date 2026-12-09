@@ -14,6 +14,7 @@ categories = ["multimedia::images", "multimedia::video", "graphics"]
 tpt-nova-viz-core.workspace = true
 tpt-nova-viz-cad.workspace = true
 tpt-nova-viz-render.workspace = true
+tpt-nova-viz-soft.workspace = true
 tpt-nova-ecs.workspace = true
 image.workspace = true
 serde_json.workspace = true
