@@ -223,11 +223,24 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 Goal: `cargo deny check licenses` passes with Apache-2.0 allowed only alongside MIT. Chosen route: a CPU software renderer and our own UI, with `tpt-window` for windowing.
 
 - [x] M1. `tpt-nova-viz-soft` crate: points (1 px and discs), one-pixel lines, depth-tested two-sided triangles with Lambert and Cook-Torrance shading, screen triangles, glyphs (coverage and distance field). Ported and passing: all 20 GPU expectations for those features in `tests/gpu.rs` (no GPU, no skip). Clippy `-D warnings` clean.
-- [ ] M2. Point chunk cache and budget. The GPU cache and its three tests (`cached_chunk_*`, `budget_evicts_*`) are not ported. Decide whether the CPU path needs a cache at all.
-- [ ] M3. Volume DVR raycasting on the CPU (`raycast.rs`, `volume.wgsl`, `tests/volume.rs`), slice view, and volume export.
+- [ ] M2. Point chunk cache and budget. **Decided (recommended): no CPU cache.** The octree LOD already bounds the points drawn per frame, so the cache's job (saving GPU uploads) does not apply. Tasks:
+  - [ ] M2.1 Drop the cache tests (`cached_chunk_*`, `budget_evicts_*`) from the port, and say so in the test file.
+  - [ ] M2.2 Add a per-frame point budget to the CPU point path, so large clouds stay bounded. Measure it on the reference machine in `docs/benchmarks.md`.
+- [x] M3. Volume DVR raycasting on the CPU. `SoftRenderer::render_volume` in `crates/tpt-nova-viz-soft/src/raycast.rs` follows `volume.wgsl`: trilinear sampling with a half-voxel margin, window/level, LUT interpolation, step-length opacity correction, clip plane, early termination at alpha 0.99, and a 65536-step cap. Rows run on `std::thread::scope`; output is checked identical for 1, 5 and 64 threads. The three GPU volume tests are ported (`tests/volume.rs`), plus step-length invariance and determinism tests. 30 soft-crate tests pass; clippy `-D warnings` is clean. Output is premultiplied colour with accumulated alpha, as the GPU wrote it.
+  - [ ] M3.1 Parity with the GPU shader is checked by reading the code, not by running both. Run the GPU and CPU renders on one volume on a GPU machine and compare pixels before M7 removes the GPU path.
+  - [ ] M3.2 `tpt-nova-viz-volume/src/render.rs` is a second CPU reference (`render_dvr`, `render_slice`). Point it at `tpt-nova-viz-soft`, or delete the duplicate, so there is one raycaster.
+  - [ ] M3.3 Slice view (`render_slice`) and the volume export path still use the GPU crate. Move them to the soft crate (ties into M4).
+  - [ ] M3.4 Benchmark a 512^3 volume at 1024 x 1024 on the reference machine in `docs/benchmarks.md`. Thread-splitting is the only speed-up so far; the GPU path is expected to be much faster, so record the gap.
+  - [ ] M3.5 Decide how the viewer composites the premultiplied volume image over geometry. The GPU path drew it in the same pass; the CPU path needs an explicit composite step.
 - [ ] M4. Export paths (`tpt-nova-viz-export`, `tpt-nova-viz-ui/src/export.rs`) on `SoftRenderer`. Remove the lavapipe-only GPU tests with them.
-- [ ] M5. UI: replace egui with our own immediate-mode UI on `tpt-window` (windowing and input). Text needs our own font data; `ab_glyph` is Apache-only.
-- [ ] M6. Point-cloud input. LAS through our own reader. LAZ needs either a decoder written here or removal (`laz` is Apache-only).
+- [ ] M5. UI: replace egui with our own immediate-mode UI on `tpt-window` (windowing and input). **Decided (recommended): our own immediate-mode UI on `tpt-window`, with text from our own bitmap font.** `ab_glyph` is Apache-only, and a bitmap font avoids a font dependency. Tasks:
+  - [ ] M5.1 Window and event loop on `tpt-window` (`new_event_loop`, `poll_events`), with a surface that accepts our RGBA frame. Check the facade on all three platforms.
+  - [ ] M5.2 Immediate-mode widgets we use today: slider, colour picker, transfer-function editor, buttons, file dialog (`rfd` is also an Apache-only candidate, check it).
+  - [ ] M5.3 Bitmap font data for the glyph atlas, generated and licensed in-house. Feeds `ScreenGlyph` in `tpt-nova-viz-soft`.
+- [ ] M6. Point-cloud input. **Decided (recommended): LAS only, read by our own reader. LAZ is dropped for now.** A LAZ decoder is a large job, and LAS covers uncompressed clouds. Tasks:
+  - [ ] M6.1 Write the LAS reader (`tpt-nova-viz-pointcloud`) without `laz`. Keep the existing LAS tests.
+  - [ ] M6.2 Remove `laz` from the point-cloud loader and its test helper (`build_laz`, `laz_round_trip_matches_uncompressed_points`). Reject `.laz` with a clear `Unsupported` error, and update the CLI's supported-format message.
+  - [ ] M6.3 Record in `docs/` that LAZ input needs a conversion to LAS first, and that a LAZ decoder is the follow-up if users need it.
 - [ ] M7. Remove `tpt-nova-viz-render`, `wgpu`, `egui*`, `winit`, `pollster`, `bytemuck` and the `gpu-test` CI job. Re-run `cargo deny check licenses` with Apache-2.0 out of the allow list.
 - [ ] M8. Decide where `tpt-raster` (dual MIT/Apache, `no_std`) fits: 2D overlays, vector text paths and image resampling for export. It needs an `allow-git` entry in `deny.toml` if it is used.
 
@@ -235,3 +248,7 @@ Decision log:
 - `tpt-matrix` has no code. `raster` and `prism` are not on GitHub under `tpt-solutions`.
 - `tpt-window` facade is clean on Windows, Linux and macOS (checked against the Apache-only list).
 - `tpt-raster` depends on `libm` and the optional `tpt-simd` crates, both dual-licensed, and on local stubs inside its own repo.
+- Point cache (M2): no CPU cache; octree LOD bounds the work per frame (recommended and applied to M2).
+- UI (M5): our own immediate-mode UI on `tpt-window`, with our own bitmap font (recommended).
+- LAZ (M6): LAS only for now; LAZ dropped with a clear error (recommended).
+- Volume raycasting (M3): CPU DVR in `tpt-nova-viz-soft`, matching the GPU shader. Done.

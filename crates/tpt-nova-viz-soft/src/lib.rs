@@ -15,9 +15,12 @@
 
 mod frame;
 mod raster;
+mod raycast;
 mod shade;
 
 use tpt_nova_viz_core::{DMat4, DVec3, DVec4, RgbaImage, ViewParams, VizError, VizResult};
+
+pub use raycast::{RayView, RaycastParams};
 
 /// A point in world space. `size` is the edge of its square in pixels; 1 draws a single pixel.
 #[derive(Debug, Clone, Copy, PartialEq)]
