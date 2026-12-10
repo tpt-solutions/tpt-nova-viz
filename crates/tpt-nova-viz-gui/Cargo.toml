@@ -1,0 +1,13 @@
+[package]
+name = "tpt-nova-viz-gui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Immediate-mode widgets drawn into a CPU frame, with a bitmap font"
+publish = false
+
+[dependencies]
+tpt-nova-viz-core.workspace = true
+tpt-nova-viz-soft.workspace = true
