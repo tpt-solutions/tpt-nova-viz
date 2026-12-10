@@ -1925,6 +1925,7 @@ version = "0.1.0"
 dependencies = [
  "tpt-nova-viz-core",
  "tpt-nova-viz-export",
+ "tpt-nova-viz-gpu",
  "tpt-nova-viz-gui",
  "tpt-nova-viz-measure",
  "tpt-nova-viz-pointcloud",
