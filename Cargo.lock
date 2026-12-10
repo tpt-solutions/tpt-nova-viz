@@ -2993,16 +2993,14 @@ dependencies = [
 name = "tpt-nova-viz-window"
 version = "0.1.0"
 dependencies = [
- "raw-window-handle",
  "tpt-nova-viz-core",
  "tpt-window",
- "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "tpt-window"
 version = "0.1.0"
-source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b#0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b"
 dependencies = [
  "raw-window-handle",
  "tpt-window-core",
@@ -3016,7 +3014,7 @@ dependencies = [
 [[package]]
 name = "tpt-window-core"
 version = "0.1.0"
-source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b#0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b"
 dependencies = [
  "raw-window-handle",
  "web-time",
@@ -3025,7 +3023,7 @@ dependencies = [
 [[package]]
 name = "tpt-window-sys-cocoa"
 version = "0.1.0"
-source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b#0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b"
 dependencies = [
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
@@ -3037,7 +3035,7 @@ dependencies = [
 [[package]]
 name = "tpt-window-sys-wasm"
 version = "0.1.0"
-source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b#0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b"
 dependencies = [
  "js-sys",
  "raw-window-handle",
@@ -3049,7 +3047,7 @@ dependencies = [
 [[package]]
 name = "tpt-window-sys-wayland"
 version = "0.1.0"
-source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b#0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b"
 dependencies = [
  "raw-window-handle",
  "smithay-client-toolkit 0.19.2",
@@ -3060,7 +3058,7 @@ dependencies = [
 [[package]]
 name = "tpt-window-sys-win32"
 version = "0.1.0"
-source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b#0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b"
 dependencies = [
  "raw-window-handle",
  "tpt-window-core",
@@ -3070,7 +3068,7 @@ dependencies = [
 [[package]]
 name = "tpt-window-sys-x11"
 version = "0.1.0"
-source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b#0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b"
 dependencies = [
  "libc",
  "raw-window-handle",
