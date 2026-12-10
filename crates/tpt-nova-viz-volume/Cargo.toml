@@ -19,3 +19,7 @@ tpt-nova-ecs.workspace = true
 [[bench]]
 name = "isosurface"
 harness = false
+
+[[bench]]
+name = "raycast"
+harness = false

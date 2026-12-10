@@ -12,6 +12,8 @@ Machine: Intel Core i5-13500, 16 GB RAM, Windows 11. Discrete GPU: NVIDIA GeForc
 | Octree LOD selection | same | 0.012 ms |
 | k-d tree LOD selection | same | 0.009 ms |
 | Isosurface, 256³ sphere field (marching tetrahedra) | `cargo bench -p tpt-nova-viz-volume --bench isosurface` | 620 ms, 27.1 M voxels/s, 905,232 triangles |
+| Volume DVR, 512³ blob with shell, 1024 × 1024, step 1 voxel, half-volume clip, CPU (`tpt-nova-viz-soft`) | `cargo bench -p tpt-nova-viz-volume --bench raycast` | 2.4–2.8 s median over 3 runs (0.4 M pixels/s) |
+| Same, GPU (`render_dvr_uploaded`, upload once, readback included) | same | 5.6–5.9 ms median (about 180 M pixels/s). CPU is about 400–500× the GPU time |
 
 Not yet measured: E57 decode throughput. LAZ is not decoded (TODO M6).
 

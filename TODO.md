@@ -230,7 +230,7 @@ Goal: `cargo deny check licenses` passes with Apache-2.0 allowed only alongside 
   - [x] M3.1 Parity checked on an NVIDIA RTX 3050 (`crates/tpt-nova-viz-render/tests/parity.rs`): same volume, window, step, density and clip plane. Worst channel difference 1 of 255, mean 0.006. The test is removed with the GPU crate in M7.
   - [x] M3.2 `tpt-nova-viz-volume/src/render.rs` no longer has its own raycaster. `render_dvr` and `render_dvr_region` keep their public API and call `SoftRenderer::render_volume_region` (new in soft, with tile support). `render_slice` stays in the volume crate. One raycaster remains.
   - [x] M3.3 Slice view (`render_slice`) is CPU already, and the volume export path now uses the soft crate (M4).
-  - [ ] M3.4 Benchmark a 512^3 volume at 1024 x 1024 on the reference machine in `docs/benchmarks.md`. Thread-splitting is the only speed-up so far; the GPU path is expected to be much faster, so record the gap.
+  - [x] M3.4 Benchmark a 512^3 volume at 1024 x 1024 on the reference machine in `docs/benchmarks.md` (`benches/raycast.rs`). CPU median 2.4–2.8 s, GPU 5.6–5.9 ms, a gap of about 400–500×. The CPU has only thread-splitting so far, so that gap is what to reduce if CPU volume needs to be interactive.
   - [ ] M3.5 Decide how the viewer composites the premultiplied volume image over geometry. The GPU path drew it in the same pass; the CPU path needs an explicit composite step.
 - [x] M4. Export paths on `SoftRenderer`. Done in this step:
   - The render crate's scene and raycast types are now re-exports of `tpt-nova-viz-soft`, so every consumer uses one set of types. Consumers did not need edits.
