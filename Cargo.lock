@@ -1314,6 +1314,15 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "memmap2"
+version = "0.8.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "43a5a03cefb0d953ec0be133036f14e109412fa594edc2f77227249db66cc3ed"
+dependencies = [
+ "libc",
+]
+
+[[package]]
+name = "memmap2"
 version = "0.9.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
@@ -1507,8 +1516,8 @@ dependencies = [
  "block2 0.5.1",
  "libc",
  "objc2 0.5.3",
- "objc2-core-data",
- "objc2-core-image",
+ "objc2-core-data 0.2.2",
+ "objc2-core-image 0.2.2",
  "objc2-foundation 0.2.2",
  "objc2-quartz-core 0.2.2",
 ]
@@ -1521,9 +1530,17 @@ checksum = "d49e936b501e5c5bf01fda3a9452ff86dc3ea98ad5f283e1455153142d97518c"
 dependencies = [
  "bitflags 2.13.2",
  "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
+ "objc2-cloud-kit 0.3.2",
+ "objc2-core-data 0.3.2",
+ "objc2-core-foundation",
  "objc2-core-graphics",
+ "objc2-core-image 0.3.2",
+ "objc2-core-text",
+ "objc2-core-video",
  "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
  "objc2-uniform-type-identifiers 0.3.2",
 ]
 
@@ -1538,6 +1555,17 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-cloud-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "73ad74d880bb43877038da939b7427bba67e9dd42004a18b809ba7d87cee241c"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -1561,6 +1589,17 @@ dependencies = [
  "block2 0.5.1",
  "objc2 0.5.3",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-core-data"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b402a653efbb5e82ce4df10683b6b28027616a2715e90009947d50b8dd298fa"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
 ]
 
 [[package]]
@@ -1600,6 +1639,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-core-image"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e5d563b38d2b97209f8e861173de434bd0214cf020e3423a52624cd1d989f006"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
 name = "objc2-core-location"
 version = "0.2.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1609,6 +1658,31 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-contacts",
  "objc2-foundation 0.2.2",
+]
+
+[[package]]
+name = "objc2-core-text"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0cde0dfb48d25d2b4862161a4d5fcc0e3c24367869ad306b0c9ec0073bfed92d"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+]
+
+[[package]]
+name = "objc2-core-video"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d425caf1df73233f29fd8a5c3e5edbc30d2d4307870f802d18f00d83dc5141a6"
+dependencies = [
+ "bitflags 2.13.2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-io-surface",
 ]
 
 [[package]]
@@ -1637,6 +1711,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3e0adef53c21f888deb4fa59fc59f7eb17404926ee8a6f59f5df0fd7f9f3272"
 dependencies = [
  "bitflags 2.13.2",
+ "block2 0.6.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]
@@ -1734,9 +1810,9 @@ dependencies = [
  "bitflags 2.13.2",
  "block2 0.5.1",
  "objc2 0.5.3",
- "objc2-cloud-kit",
- "objc2-core-data",
- "objc2-core-image",
+ "objc2-cloud-kit 0.2.2",
+ "objc2-core-data 0.2.2",
+ "objc2-core-image 0.2.2",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
  "objc2-link-presentation",
@@ -2446,12 +2522,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3457dea1f0eb631b4034d61d4d8c32074caa6cd1ab2d59f2327bd8461e2c0016"
 dependencies = [
  "bitflags 2.13.2",
+ "bytemuck",
  "calloop 0.13.0",
  "calloop-wayland-source 0.3.0",
  "cursor-icon",
  "libc",
  "log",
- "memmap2",
+ "memmap2 0.9.12",
+ "pkg-config",
  "rustix 0.38.44",
  "thiserror 1.0.69",
  "wayland-backend",
@@ -2461,6 +2539,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-wlr",
  "wayland-scanner",
+ "xkbcommon",
  "xkeysym",
 ]
 
@@ -2476,7 +2555,7 @@ dependencies = [
  "cursor-icon",
  "libc",
  "log",
- "memmap2",
+ "memmap2 0.9.12",
  "rustix 1.1.6",
  "thiserror 2.0.21",
  "wayland-backend",
@@ -2908,6 +2987,95 @@ version = "0.1.0"
 dependencies = [
  "tpt-nova-viz-core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "tpt-nova-viz-window"
+version = "0.1.0"
+dependencies = [
+ "raw-window-handle",
+ "tpt-nova-viz-core",
+ "tpt-window",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tpt-window"
+version = "0.1.0"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+dependencies = [
+ "raw-window-handle",
+ "tpt-window-core",
+ "tpt-window-sys-cocoa",
+ "tpt-window-sys-wasm",
+ "tpt-window-sys-wayland",
+ "tpt-window-sys-win32",
+ "tpt-window-sys-x11",
+]
+
+[[package]]
+name = "tpt-window-core"
+version = "0.1.0"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+dependencies = [
+ "raw-window-handle",
+ "web-time",
+]
+
+[[package]]
+name = "tpt-window-sys-cocoa"
+version = "0.1.0"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+dependencies = [
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
+ "raw-window-handle",
+ "tpt-window-core",
+]
+
+[[package]]
+name = "tpt-window-sys-wasm"
+version = "0.1.0"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+dependencies = [
+ "js-sys",
+ "raw-window-handle",
+ "tpt-window-core",
+ "wasm-bindgen",
+ "web-sys",
+]
+
+[[package]]
+name = "tpt-window-sys-wayland"
+version = "0.1.0"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+dependencies = [
+ "raw-window-handle",
+ "smithay-client-toolkit 0.19.2",
+ "tpt-window-core",
+ "wayland-backend",
+]
+
+[[package]]
+name = "tpt-window-sys-win32"
+version = "0.1.0"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+dependencies = [
+ "raw-window-handle",
+ "tpt-window-core",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tpt-window-sys-x11"
+version = "0.1.0"
+source = "git+https://github.com/tpt-solutions/tpt-window?rev=3c0903417a5d87d88a521ae27942f53b3c7ec8aa#3c0903417a5d87d88a521ae27942f53b3c7ec8aa"
+dependencies = [
+ "libc",
+ "raw-window-handle",
+ "tpt-window-core",
+ "x11-dl",
 ]
 
 [[package]]
@@ -3717,7 +3885,7 @@ dependencies = [
  "dpi",
  "js-sys",
  "libc",
- "memmap2",
+ "memmap2 0.9.12",
  "ndk",
  "objc2 0.5.3",
  "objc2-app-kit 0.2.2",
@@ -3819,6 +3987,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "083a6e8d274c0502e7dc9b37f9bc26fdaf666efc9002c38815ea50d19a179aac"
 
 [[package]]
+name = "xkbcommon"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13867d259930edc7091a6c41b4ce6eee464328c6ff9659b7e4c668ca20d4c91e"
+dependencies = [
+ "libc",
+ "memmap2 0.8.0",
+ "xkeysym",
+]
+
+[[package]]
 name = "xkbcommon-dl"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3836,6 +4015,9 @@ name = "xkeysym"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b9cc00251562a284751c9973bace760d86c0276c471b4be569fe6b068ee97a56"
+dependencies = [
+ "bytemuck",
+]
 
 [[package]]
 name = "xml-rs"

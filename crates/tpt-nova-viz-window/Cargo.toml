@@ -1,0 +1,17 @@
+[package]
+name = "tpt-nova-viz-window"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "CPU presentation of tpt-nova-viz frames in a tpt-window window"
+publish = false
+
+# M5.1 spike. Windows only for now: the frame is blitted with GDI through the window's HWND.
+# tpt-window is pinned to a commit of tpt-solutions/tpt-window (see deny.toml allow-git).
+[target.'cfg(windows)'.dependencies]
+tpt-nova-viz-core.workspace = true
+tpt-window = { git = "https://github.com/tpt-solutions/tpt-window", rev = "3c0903417a5d87d88a521ae27942f53b3c7ec8aa" }
+raw-window-handle = "0.6"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi"] }

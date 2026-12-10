@@ -12,6 +12,7 @@ members = [
     "crates/tpt-nova-viz-export",
     "crates/tpt-nova-viz-render",
     "crates/tpt-nova-viz-soft",
+    "crates/tpt-nova-viz-window",
     "crates/tpt-nova-viz-ui",
     "crates/tpt-nova-viz-cli",
     "crates/tpt-nova-viz-python",
