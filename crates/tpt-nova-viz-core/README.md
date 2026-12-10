@@ -12,6 +12,30 @@ Shared types for [tpt-nova-viz](../../README.md):
 
 There are no GPU or windowing dependencies.
 
+## Usage
+
+Keep world positions in `f64` and convert to camera-relative `f32` only at the render boundary. Large coordinates such as UTM or site-survey values lose precision if they are cast to `f32` first:
+
+```rust
+use tpt_nova_viz_core::{rebase, Aabb, DVec3};
+
+let points = [
+    DVec3::new(1_000_000.0, 0.0, 0.0),
+    DVec3::new(1_000_002.5, 4.0, 1.0),
+];
+let bounds = Aabb::from_points(points);
+let eye = DVec3::new(1_000_001.0, 2.0, 0.0);
+
+// Exact in f64; the f32 result is small because it is relative to the eye.
+let local_min = rebase(bounds.min, eye);
+```
+
+Fallible functions in the library crates return `VizResult<T>`, whose error type is `VizError`.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
 ## Testing
 
 ```sh

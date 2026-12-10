@@ -31,6 +31,27 @@ Input points must be in metres. Convert model units with `CadUnits::convert` fir
 
 Tracked in [TODO.md](../../TODO.md) under Phase 3.
 
+## Usage
+
+Points are in metres. The unit on a `Measurement` only changes how the value is formatted:
+
+```rust
+use tpt_nova_viz_core::DVec3;
+use tpt_nova_viz_measure::{Measurement, MeasurementKind, MeasurementUnit};
+
+let a = DVec3::new(0.0, 0.0, 0.0);
+let b = DVec3::new(0.25, 0.0, 0.0); // 0.25 m
+
+let span = Measurement::new(
+    MeasurementKind::Distance,
+    MeasurementUnit::Millimeters,
+    vec![a, b],
+);
+assert_eq!(span.formatted(1), "250.0 mm");
+```
+
+For a model in other units, convert the points first, for example with `tpt_nova_viz_cad::CadUnits::convert`. `MeasurementHistory` keeps a list of measurements and writes them to JSON.
+
 ## Testing
 
 ```sh
@@ -40,6 +61,10 @@ cargo test -p tpt-nova-viz-measure
 ## Part of tpt-nova-viz
 
 See the [workspace overview](../../README.md) or the [facade crate](../tpt-nova-viz/README.md) for the full crate list.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## Contributing
 

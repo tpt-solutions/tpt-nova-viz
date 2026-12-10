@@ -13,6 +13,32 @@ Precision camera controls for [tpt-nova-viz](../../README.md).
 - **Systems**: `viz_camera_input_system` (applies `CameraInput`), `viz_camera_fit_system` and `viz_camera_update_system` (publishes `ViewParams`).
 - **Driver**: `CameraControlDriver` runs input, fit and update in order as a registered `tpt_nova_drivers::Driver`.
 
+## Usage
+
+The camera orbits `target` at `distance`. Angles are radians, and the world is Y-up. The caller maps mouse, keyboard and touch events to camera calls:
+
+```rust
+use tpt_nova_viz_camera::VizCamera;
+use tpt_nova_viz_core::DVec3;
+
+let mut camera = VizCamera {
+    target: DVec3::new(1.0e6, 0.0, 0.0),
+    distance: 50.0,
+    ..Default::default()
+};
+camera.orbit(0.1, -0.05); // yaw and pitch, radians
+camera.zoom(0.9);         // factor applied to the distance
+
+let eye = camera.eye();                    // f64, world space
+let view_proj = camera.view_proj(16.0 / 9.0); // DMat4 for the current mode
+```
+
+Pass `view_proj` and the eye to `tpt_nova_viz_core::ViewParams` (or rebase positions with `rebase`) to draw the scene.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
 ## Testing
 
 ```sh

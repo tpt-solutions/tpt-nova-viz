@@ -25,6 +25,38 @@
 
 Tracked in [TODO.md](../../TODO.md) under Phase 4.
 
+## Usage
+
+Annotations are components in a `tpt-nova-ecs` world, and every change goes through a layer that can be locked:
+
+```rust
+use tpt_nova_ecs::World;
+use tpt_nova_viz_annotate::{
+    add_layer, create_annotation, export_json, AnnotationKind, AnnotationStyle, LineStyle,
+};
+use tpt_nova_viz_core::{Color, DVec3};
+
+let mut world = World::new();
+let layer = add_layer(&mut world, "review");
+
+create_annotation(
+    &mut world,
+    layer,
+    AnnotationKind::Callout {
+        target: DVec3::new(0.25, 0.0, 0.0), // metres
+        line_style: LineStyle::Dashed,
+    },
+    DVec3::new(0.0, 0.0, 0.0),
+    "span",
+    AnnotationStyle { color: Color::rgb(1.0, 0.2, 0.2), ..Default::default() },
+)
+.expect("layer is unlocked");
+
+let json = export_json(&world).expect("serialisable");
+```
+
+Create, edit and delete return an error when the layer is locked, so review layers can be frozen. `export_xml` writes the same records as XML.
+
 ## Testing
 
 ```sh
@@ -34,6 +66,10 @@ cargo test -p tpt-nova-viz-annotate
 ## Part of tpt-nova-viz
 
 See the [workspace overview](../../README.md) or the [facade crate](../tpt-nova-viz/README.md) for the full crate list.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## Contributing
 

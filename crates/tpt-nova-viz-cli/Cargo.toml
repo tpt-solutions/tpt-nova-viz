@@ -7,6 +7,9 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 publish = false
+readme = "README.md"
+keywords = ["cli", "mcp", "cad", "inspection", "conversion"]
+categories = ["command-line-utilities", "science"]
 
 [lib]
 name = "tpt_nova_viz_cli"

@@ -7,6 +7,9 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 publish = false
+readme = "README.md"
+keywords = ["python", "pyo3", "maturin", "cad", "point-cloud"]
+categories = ["api-bindings", "science"]
 
 [lib]
 name = "tpt_nova_viz_native"

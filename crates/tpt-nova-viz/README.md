@@ -51,6 +51,10 @@ The integration tests cover driver hot-swap through the real `DriverRegistry` (`
 
 See the [workspace overview](../../README.md) for the full crate list.
 
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
 ## Contributing
 
 Contributions are accepted as issues only; see [CONTRIBUTING.md](../../CONTRIBUTING.md).

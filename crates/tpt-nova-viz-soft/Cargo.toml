@@ -7,6 +7,9 @@ license.workspace = true
 authors.workspace = true
 repository.workspace = true
 publish = false
+readme = "README.md"
+keywords = ["software-renderer", "cpu", "rasterizer", "raycasting", "rendering"]
+categories = ["rendering", "graphics"]
 
 [dependencies]
 tpt-nova-viz-core.workspace = true

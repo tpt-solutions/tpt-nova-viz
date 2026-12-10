@@ -92,6 +92,10 @@ cargo test -p tpt-nova-viz-volume
 
 See the [workspace overview](../../README.md) or the [facade crate](../tpt-nova-viz/README.md) for the full crate list.
 
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
 ## Contributing
 
 Contributions are accepted as issues only; see [CONTRIBUTING.md](../../CONTRIBUTING.md).

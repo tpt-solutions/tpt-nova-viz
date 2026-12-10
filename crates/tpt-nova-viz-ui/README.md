@@ -55,6 +55,10 @@ Tests that render need a GPU adapter. See `tpt-nova-viz-render` for how missing 
 
 See the [workspace overview](../../README.md) for the full crate list.
 
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
 ## Contributing
 
 Contributions are accepted as issues only; see [CONTRIBUTING.md](../../CONTRIBUTING.md).
