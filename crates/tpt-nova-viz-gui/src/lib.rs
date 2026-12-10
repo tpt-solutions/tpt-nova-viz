@@ -6,6 +6,10 @@
 //! value changed. The values belong to the caller, so the UI holds no copy of them.
 //!
 //! Text uses the 8 × 8 bitmap font from `tpt-nova-viz-soft`, so every glyph is 8 px wide.
+
+mod dialog;
+
+pub use dialog::open_file;
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use tpt_nova_viz_core::RgbaImage;
