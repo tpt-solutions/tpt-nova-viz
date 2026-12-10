@@ -35,7 +35,7 @@ const HEIGHT: u32 = 720;
 /// Points the streamer may keep in memory at once.
 const RESIDENT_POINT_BUDGET: usize = 8_000_000;
 /// Points drawn in one frame.
-const POINT_BUDGET: usize = 4_000_000;
+const POINT_BUDGET: usize = tpt_nova_viz_pointcloud::FRAME_POINT_BUDGET;
 /// Frames dropped from the start of the orbit, so first-use costs are not counted.
 const WARM_UP_FRAMES: usize = 5;
 

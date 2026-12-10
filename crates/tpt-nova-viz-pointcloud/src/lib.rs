@@ -46,7 +46,7 @@ pub use point::{ChunkId, Point, PointCloudFormat};
 #[cfg(feature = "render")]
 pub use render_scene::{
     occluders_from_scene, pointcloud_chunks, pointcloud_render_system, pointcloud_scene,
-    pointcloud_scene_occluded, pointcloud_scene_with_budget,
+    pointcloud_scene_occluded, pointcloud_scene_with_budget, FRAME_POINT_BUDGET,
 };
 pub use stream::{
     pointcloud_cleanup_system, pointcloud_lod_system, pointcloud_stream_system, ChunkStreamer,

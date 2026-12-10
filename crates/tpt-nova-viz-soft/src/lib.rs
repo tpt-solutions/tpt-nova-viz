@@ -163,6 +163,36 @@ impl SoftRenderer {
     }
 }
 
+/// Composites a premultiplied layer over `dst` (straight alpha) in place. This is how a volume
+/// image from [`SoftRenderer::render_volume`] goes over geometry (TODO M3.5):
+/// `out = src + dst * (1 - src_alpha)` in premultiplied space, then converted back to straight
+/// alpha. Over an opaque `dst` the result is opaque. Both images must be the same size.
+pub fn composite_premultiplied_over(dst: &mut RgbaImage, src: &RgbaImage) -> VizResult<()> {
+    if (dst.width, dst.height) != (src.width, src.height) {
+        return Err(VizError::InvalidArgument(format!(
+            "layers differ in size: {} x {} over {} x {}",
+            src.width, src.height, dst.width, dst.height
+        )));
+    }
+    let (dst_px, _) = dst.pixels.as_chunks_mut::<4>();
+    let (src_px, _) = src.pixels.as_chunks::<4>();
+    for (d, s) in dst_px.iter_mut().zip(src_px) {
+        let sa = s[3] as f32 / 255.0;
+        let da = d[3] as f32 / 255.0;
+        let out_a = sa + da * (1.0 - sa);
+        if out_a <= 0.0 {
+            d.copy_from_slice(&[0, 0, 0, 0]);
+            continue;
+        }
+        for c in 0..3 {
+            let premul = s[c] as f32 / 255.0 + (d[c] as f32 / 255.0) * da * (1.0 - sa);
+            d[c] = (premul / out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+        d[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
+    }
+    Ok(())
+}
+
 /// Creates an empty RGBA image, rejecting zero sizes.
 pub fn new_image(width: u32, height: u32) -> VizResult<RgbaImage> {
     check_size(width, height)?;
@@ -246,4 +276,45 @@ fn draw_glyph(frame: &mut frame::Frame, g: &ScreenGlyph, atlas: &GlyphAtlas, m: 
         return;
     };
     raster::blend_glyph(frame, g, atlas, (sx, sy, depth));
+}
+
+#[cfg(test)]
+mod composite_tests {
+    use super::*;
+
+    fn solid(w: u32, h: u32, rgba: [u8; 4]) -> RgbaImage {
+        let mut img = RgbaImage::new(w, h);
+        for p in img.pixels.as_chunks_mut::<4>().0.iter_mut() {
+            *p = rgba;
+        }
+        img
+    }
+
+    #[test]
+    fn premultiplied_half_red_over_opaque_white_is_pink() {
+        // Premultiplied half-opaque red: colour (0.5, 0, 0) with alpha 0.5.
+        let src = solid(2, 2, [128, 0, 0, 128]);
+        let mut dst = solid(2, 2, [255, 255, 255, 255]);
+        composite_premultiplied_over(&mut dst, &src).unwrap();
+        let px = dst.get(0, 0);
+        assert_eq!(px[3], 255, "opaque destination stays opaque");
+        assert!((px[0] as i32 - 255).abs() <= 1, "red {}", px[0]);
+        assert!((px[1] as i32 - 127).abs() <= 1, "green {}", px[1]);
+        assert!((px[2] as i32 - 127).abs() <= 1, "blue {}", px[2]);
+    }
+
+    #[test]
+    fn transparent_source_leaves_destination_unchanged() {
+        let src = solid(2, 2, [0, 0, 0, 0]);
+        let mut dst = solid(2, 2, [10, 20, 30, 255]);
+        composite_premultiplied_over(&mut dst, &src).unwrap();
+        assert_eq!(dst.get(1, 1), [10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn mismatched_sizes_are_rejected() {
+        let src = solid(2, 2, [0, 0, 0, 0]);
+        let mut dst = solid(3, 2, [0, 0, 0, 255]);
+        assert!(composite_premultiplied_over(&mut dst, &src).is_err());
+    }
 }

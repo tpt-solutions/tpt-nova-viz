@@ -121,11 +121,17 @@ pub fn pointcloud_scene_with_budget(
     build_scene(world, background, max_points, None)
 }
 
+/// Points drawn per frame by [`pointcloud_render_system`]. The CPU renderer's cost grows with
+/// the points it is given, so the cap keeps large clouds bounded. The reference machine and
+/// measurements are in `docs/benchmarks.md` (TODO M2.2).
+pub const FRAME_POINT_BUDGET: usize = 4_000_000;
+
 /// ECS system that draws the streamed point clouds in `world` on the CPU and returns the frame.
 ///
 /// Run `pointcloud_lod_system`, `pointcloud_stream_system` and `pointcloud_cleanup_system` first.
 /// The frame is `width` x `height` and is cleared to `background`. With no [`ChunkStreamer`] the
-/// frame is empty.
+/// frame is empty. At most [`FRAME_POINT_BUDGET`] points are drawn; the most detailed nodes are
+/// filled first.
 pub fn pointcloud_render_system(
     world: &World,
     renderer: &SoftRenderer,
@@ -134,7 +140,8 @@ pub fn pointcloud_render_system(
     height: u32,
     background: [u8; 4],
 ) -> VizResult<RgbaImage> {
-    renderer.render(&pointcloud_scene(world, background), view, width, height)
+    let scene = pointcloud_scene_with_budget(world, background, FRAME_POINT_BUDGET);
+    renderer.render(&scene, view, width, height)
 }
 
 /// Like [`pointcloud_scene_with_budget`], and also skips nodes hidden by `occluders`. Build the
