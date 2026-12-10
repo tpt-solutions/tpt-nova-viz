@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT OR Apache-2.0
+[package]
+name = "tpt-nova-viz-gpu"
+description = "Optional Vulkan compute path for tpt-nova-viz volume rendering, through ash (MIT OR Apache-2.0)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[dependencies]
+tpt-nova-viz-core.workspace = true
+tpt-nova-viz-soft.workspace = true
+# Vulkan bindings, loaded at run time. Both MIT and Apache-2.0 are allowed by deny.toml.
+ash = "0.38"
+
+[[bench]]
+name = "raycast"
+harness = false
