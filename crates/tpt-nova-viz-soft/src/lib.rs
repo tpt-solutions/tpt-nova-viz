@@ -13,6 +13,7 @@
 //! - Triangles are two-sided and shaded with [`Shading`]. Points, lines and glyphs are never lit.
 //! - Pixel values are straight alpha. Glyphs and screen triangles blend over what is drawn.
 
+mod font;
 mod frame;
 mod raster;
 mod raycast;
@@ -20,6 +21,7 @@ mod shade;
 
 use tpt_nova_viz_core::{DMat4, DVec3, DVec4, RgbaImage, ViewParams, VizError, VizResult};
 
+pub use font::{atlas_origin, basic_atlas, bitmap, GLYPHS_PER_ROW, GLYPH_SIZE};
 pub use raycast::{RayView, RaycastParams};
 
 /// A point in world space. `size` is the edge of its square in pixels; 1 draws a single pixel.
