@@ -7,6 +7,7 @@
 mod app;
 mod cloud;
 mod export;
+mod gpu;
 mod load;
 mod report;
 mod scene;

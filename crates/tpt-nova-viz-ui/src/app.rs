@@ -3,6 +3,7 @@
 //! on the CPU, with the viewport and the controls in one image, and shown with `present_rgba`.
 use crate::cloud::PendingCloud;
 use crate::export::{render_content, start_export, ExportContent};
+use crate::gpu::GpuPath;
 use crate::load::PendingLoad;
 use crate::report::write_report;
 use crate::scene::{
@@ -113,6 +114,8 @@ struct ViewKey {
     window: u32,
     level: u32,
     transfer: Option<TransferFunction>,
+    /// Whether the volume is drawn on the GPU. Unused for points.
+    gpu: bool,
     /// Point size, for points. Unused for the volume.
     point_size: u32,
     /// Generation of the volume or the point cloud shown, so a new file redraws.
@@ -133,6 +136,8 @@ struct Viewer {
     /// The volume on the CPU, normalised. It stays in memory for as long as it is shown.
     volume_cpu: Arc<Volume>,
     volume_gen: u64,
+    /// The Vulkan device for the volume view, when one opened. The volume stays uploaded to it.
+    gpu: Option<GpuPath>,
     /// A point cloud, with its octree and bounds, when one is loaded.
     cloud: Option<(Arc<Octree>, Aabb)>,
     cloud_gen: u64,
@@ -164,8 +169,24 @@ struct Viewer {
 
 impl Viewer {
     fn new(volume: Volume) -> Self {
+        let mut state = ViewerState::default();
+        // Open the GPU once, here. A failure leaves the CPU in charge and says why in the status.
+        let gpu = match GpuPath::open() {
+            Ok(gpu) => {
+                state.gpu_available = true;
+                state.use_gpu = true;
+                state.status = format!("Renderer: GPU ({})", gpu.device_name());
+                Some(gpu)
+            }
+            Err(err) => {
+                if cfg!(feature = "gpu") {
+                    state.status = format!("GPU unavailable, drawing on the CPU: {err}");
+                }
+                None
+            }
+        };
         Self {
-            state: ViewerState::default(),
+            state,
             ui_state: UiState::default(),
             input: Input::default(),
             right_pressed: false,
@@ -174,6 +195,7 @@ impl Viewer {
             sidebar_content: 0.0,
             volume_cpu: Arc::new(volume),
             volume_gen: 0,
+            gpu,
             cloud: None,
             cloud_gen: 0,
             loading: None,
@@ -465,6 +487,7 @@ impl Viewer {
                 0
             },
             transfer: volume_view.then(|| state.transfer.clone()),
+            gpu: volume_view && state.use_gpu,
             point_size: if volume_view {
                 0
             } else {
@@ -492,9 +515,14 @@ impl Viewer {
     fn render_viewport(&mut self, vw: u32, vh: u32) -> VizResult<RgbaImage> {
         match self.state.mode {
             ViewMode::Volume => {
-                let content =
-                    ExportContent::Volume(Arc::clone(&self.volume_cpu), self.state.clone());
-                let volume = render_content(&content, vw, vh)?;
+                let volume = match self.gpu_volume(vw, vh) {
+                    Some(img) => img,
+                    None => {
+                        let content =
+                            ExportContent::Volume(Arc::clone(&self.volume_cpu), self.state.clone());
+                        render_content(&content, vw, vh)?
+                    }
+                };
                 // The volume is premultiplied, so it goes over the background to give an opaque image.
                 let mut base = RgbaImage::new(vw, vh);
                 fill_rect(&mut base, 0, 0, vw, vh, CANVAS_BG);
@@ -525,6 +553,22 @@ impl Viewer {
                 }
             },
             ViewMode::Slice => unreachable!("the slice view has its own image"),
+        }
+    }
+
+    /// Draws the volume on the GPU when it is switched on and a device is open. On failure it sets
+    /// the status line and returns `None`, so the CPU draws this frame instead.
+    fn gpu_volume(&mut self, vw: u32, vh: u32) -> Option<RgbaImage> {
+        if !self.state.use_gpu {
+            return None;
+        }
+        let gpu = self.gpu.as_mut()?;
+        match gpu.render(&self.volume_cpu, self.volume_gen, &self.state, vw, vh) {
+            Ok(img) => Some(img),
+            Err(err) => {
+                self.state.status = format!("GPU drawing failed, using the CPU: {err}");
+                None
+            }
         }
     }
 

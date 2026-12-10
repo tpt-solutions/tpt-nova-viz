@@ -14,6 +14,7 @@
 use ash::{vk, Device, Entry, Instance};
 use std::ffi::CStr;
 use std::io::Cursor;
+use std::sync::Arc;
 use tpt_nova_viz_core::{DVec3, RgbaImage, VizError, VizResult};
 use tpt_nova_viz_soft::{RayView, RaycastParams};
 
@@ -53,9 +54,9 @@ pub struct GpuContext {
 }
 
 /// A volume on the device: a 3D image in device-local memory, sampled through the context's
-/// sampler. It must not outlive the [`GpuContext`] it came from.
-pub struct GpuVolume<'a> {
-    ctx: &'a GpuContext,
+/// sampler. It holds the context, so the device outlives every volume on it.
+pub struct GpuVolume {
+    ctx: Arc<GpuContext>,
     image: vk::Image,
     memory: vk::DeviceMemory,
     view: vk::ImageView,
@@ -108,7 +109,7 @@ fn map_vk<E: std::fmt::Debug>(e: E) -> VizError {
 impl GpuContext {
     /// Opens the Vulkan loader and creates a device with a compute queue. A discrete GPU is
     /// preferred over an integrated one.
-    pub fn new() -> VizResult<Self> {
+    pub fn new() -> VizResult<Arc<Self>> {
         let entry = unsafe { Entry::load() }.map_err(unsupported("Vulkan loader"))?;
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_0);
         let info = vk::InstanceCreateInfo::default().application_info(&app);
@@ -116,7 +117,7 @@ impl GpuContext {
             .map_err(unsupported("create instance"))?;
 
         match Self::build(entry, instance) {
-            Ok(ctx) => Ok(ctx),
+            Ok(ctx) => Ok(Arc::new(ctx)),
             Err(boxed) => {
                 let (entry, instance, err) = *boxed;
                 unsafe { instance.destroy_instance(None) };
@@ -319,11 +320,11 @@ impl GpuContext {
     /// Copies a volume to the device, as a 3D image in device-local memory. `data` holds
     /// `dims[0] * dims[1] * dims[2]` samples, x fastest, as for `RaycastParams`.
     pub fn upload(
-        &self,
+        self: &Arc<Self>,
         dims: [usize; 3],
         spacing: DVec3,
         data: &[f32],
-    ) -> VizResult<GpuVolume<'_>> {
+    ) -> VizResult<GpuVolume> {
         let count = dims.iter().product::<usize>();
         if count == 0 || data.len() != count {
             return Err(VizError::InvalidArgument(format!(
@@ -347,7 +348,7 @@ impl GpuContext {
         // Fields start null and are filled in as the resources are created, so the `?`s below
         // free exactly what exists.
         let mut vol = GpuVolume {
-            ctx: self,
+            ctx: Arc::clone(self),
             image: vk::Image::null(),
             memory: vk::DeviceMemory::null(),
             view: vk::ImageView::null(),
@@ -451,7 +452,7 @@ impl GpuContext {
     /// `dims`, `spacing` and `data` must be the ones `vol` was uploaded with.
     pub fn render_volume(
         &self,
-        vol: &GpuVolume<'_>,
+        vol: &GpuVolume,
         params: &RaycastParams,
         view: &RayView,
         width: u32,
@@ -531,7 +532,7 @@ impl GpuContext {
     /// work to finish. `bufs` holds the uniform, lookup table and output with their byte lengths.
     fn run_kernel(
         &self,
-        vol: &GpuVolume<'_>,
+        vol: &GpuVolume,
         bufs: [(&Buf<'_>, u64); 3],
         readback: &Buf<'_>,
         width: u32,
@@ -774,7 +775,7 @@ impl Drop for GpuContext {
     }
 }
 
-impl Drop for GpuVolume<'_> {
+impl Drop for GpuVolume {
     fn drop(&mut self) {
         // SAFETY: the context outlives the volume, and null handles are ignored by these calls.
         unsafe {

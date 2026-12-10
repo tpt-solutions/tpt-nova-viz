@@ -78,6 +78,10 @@ pub struct ViewerState {
     pub show_shortcuts: bool,
     /// Result of the last load or export, or why it failed.
     pub status: String,
+    /// Whether the volume view is drawn on the GPU. Only meaningful when `gpu_available` is set.
+    pub use_gpu: bool,
+    /// Whether a Vulkan device opened for the volume view. Set by the viewer at start-up.
+    pub gpu_available: bool,
     /// File the viewport is saved to. The extension picks PNG or JPEG.
     pub export_path: String,
     /// Export size as a multiple of the viewport size, `1..=EXPORT_SCALE_MAX`.
@@ -134,6 +138,8 @@ impl Default for ViewerState {
             volume_spacing_m: None,
             show_shortcuts: false,
             status: String::new(),
+            use_gpu: false,
+            gpu_available: false,
             export_path: "tpt-nova-viz.png".to_owned(),
             export_scale: 2,
             export_requested: false,

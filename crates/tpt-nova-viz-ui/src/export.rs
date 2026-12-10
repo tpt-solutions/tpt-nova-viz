@@ -43,6 +43,36 @@ impl ExportContent {
     }
 }
 
+/// The ray-casting inputs for the volume view: the volume, the window and transfer settings from
+/// `state`, and the fixed camera. The CPU and GPU paths both draw from these, so they match.
+/// `lut` must be `lookup_table(&state.transfer)`.
+pub fn volume_request<'a>(
+    volume: &'a Volume,
+    state: &ViewerState,
+    lut: &'a [[f32; 4]],
+) -> (RaycastParams<'a>, RayView) {
+    let opts = volume_options(state);
+    let cam = volume_camera();
+    let params = RaycastParams {
+        dims: volume.dims,
+        spacing: volume.spacing,
+        data: &volume.data,
+        window: opts.window,
+        level: opts.level,
+        step: opts.step,
+        density: opts.density,
+        clip: opts.clip.map(|clip| (clip.normal, clip.offset)),
+        lut,
+    };
+    let view = RayView {
+        eye: cam.eye,
+        target: cam.target,
+        up: cam.up,
+        fov_y: cam.fov_y,
+    };
+    (params, view)
+}
+
 /// Draws `content` at `width` by `height` pixels on the CPU. A slice is drawn at the volume's own
 /// resolution, whatever the size asked for.
 pub fn render_content(content: &ExportContent, width: u32, height: u32) -> VizResult<RgbaImage> {
@@ -71,25 +101,7 @@ pub fn render_content(content: &ExportContent, width: u32, height: u32) -> VizRe
         ),
         ExportContent::Volume(volume, state) => {
             let lut = lookup_table(&state.transfer);
-            let opts = volume_options(state);
-            let cam = volume_camera();
-            let params = RaycastParams {
-                dims: volume.dims,
-                spacing: volume.spacing,
-                data: &volume.data,
-                window: opts.window,
-                level: opts.level,
-                step: opts.step,
-                density: opts.density,
-                clip: opts.clip.map(|clip| (clip.normal, clip.offset)),
-                lut: &lut,
-            };
-            let view = RayView {
-                eye: cam.eye,
-                target: cam.target,
-                up: cam.up,
-                fov_y: cam.fov_y,
-            };
+            let (params, view) = volume_request(volume, state, &lut);
             SoftRenderer::new().render_volume(&params, &view, width, height)
         }
     }

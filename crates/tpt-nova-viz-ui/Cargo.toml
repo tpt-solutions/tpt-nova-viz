@@ -12,7 +12,13 @@ readme = "README.md"
 keywords = ["viewer", "dicom", "volume-rendering", "point-cloud"]
 categories = ["gui", "rendering"]
 
+[features]
+# Draws the volume view on the GPU through Vulkan (tpt-nova-viz-gpu). Off by default; the viewer
+# falls back to the CPU when the feature is off or no device is found.
+gpu = ["dep:tpt-nova-viz-gpu"]
+
 [dependencies]
+tpt-nova-viz-gpu = { path = "../tpt-nova-viz-gpu", optional = true }
 tpt-nova-viz-core.workspace = true
 tpt-nova-viz-volume.workspace = true
 tpt-nova-viz-soft.workspace = true

@@ -58,6 +58,16 @@ pub fn sidebar(ui: &mut Ui, state: &mut ViewerState) {
     ui.label("");
     match state.mode {
         ViewMode::Volume => {
+            if state.gpu_available {
+                let label = if state.use_gpu {
+                    "Renderer: GPU"
+                } else {
+                    "Renderer: CPU"
+                };
+                if ui.button(label) {
+                    state.use_gpu = !state.use_gpu;
+                }
+            }
             window_and_level(ui, state);
             ui.label("DICOM folder");
             ui.text_field("dicom path", &mut state.dicom_path);
