@@ -13,9 +13,7 @@ mod pdf;
 mod scene;
 mod video;
 
-pub use capture::{
-    capture_target_system, export_capture_system, export_frame, CaptureRequest, CaptureResult,
-};
+pub use capture::{export_capture_system, export_frame, CaptureRequest, CaptureResult};
 pub use image_export::{
     encode_jpeg, encode_png, write_image, ImageEncoder, JpegEncoder, PngEncoder,
 };

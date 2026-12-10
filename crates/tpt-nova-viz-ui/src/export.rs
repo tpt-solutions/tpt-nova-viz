@@ -43,8 +43,9 @@ impl ExportContent {
     }
 }
 
-/// Draws `content` at `width` by `height` pixels on `renderer`.
-fn render_content(content: &ExportContent, width: u32, height: u32) -> VizResult<RgbaImage> {
+/// Draws `content` at `width` by `height` pixels on the CPU. A slice is drawn at the volume's own
+/// resolution, whatever the size asked for.
+pub fn render_content(content: &ExportContent, width: u32, height: u32) -> VizResult<RgbaImage> {
     match content {
         ExportContent::Slice(volume, state) => Ok(render_slice(
             volume,
@@ -144,9 +145,6 @@ mod tests {
 
     #[test]
     fn volume_export_at_a_larger_size_is_written_as_a_png() {
-        if tpt_nova_viz_render::gpu_for_test("viewer volume export").is_none() {
-            return;
-        }
         let volume = Arc::new(phantom().unwrap());
         let content = ExportContent::for_view(&ViewerState::default(), &volume, None);
         let dir = std::env::temp_dir().join(format!("tpt-ui-export-vol-{}", std::process::id()));
@@ -166,9 +164,6 @@ mod tests {
 
     #[test]
     fn points_export_is_written_as_a_png() {
-        if tpt_nova_viz_render::gpu_for_test("viewer points export").is_none() {
-            return;
-        }
         let volume = Arc::new(phantom().unwrap());
         let state = ViewerState {
             mode: ViewMode::Points,

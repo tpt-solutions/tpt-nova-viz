@@ -9,7 +9,7 @@
 
 mod dialog;
 
-pub use dialog::open_file;
+pub use dialog::{open_file, open_folder};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use tpt_nova_viz_core::RgbaImage;
@@ -34,8 +34,8 @@ const TRACK: [u8; 4] = [20, 20, 26, 255];
 const ACCENT: [u8; 4] = [90, 160, 230, 255];
 const CURVE: [u8; 4] = [240, 200, 90, 255];
 
-/// Pointer state for one frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+/// Pointer and text state for one frame.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Input {
     /// Pointer position in frame pixels, y down.
     pub pos: [f32; 2],
@@ -45,13 +45,28 @@ pub struct Input {
     pub pressed: bool,
     /// Primary button went up this frame.
     pub released: bool,
+    /// Wheel movement in lines this frame; positive scrolls up.
+    pub scroll: f32,
+    /// Characters typed this frame, in order.
+    pub text: String,
+    /// Backspace went down this frame.
+    pub backspace: bool,
 }
 
-/// Interaction state kept between frames: which widget owns the pointer, and which curve point.
+/// Interaction state kept between frames: which widget owns the pointer, which curve point, and
+/// which text field has the keyboard.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct UiState {
     active: Option<u64>,
     point: Option<usize>,
+    focus: Option<u64>,
+}
+
+impl UiState {
+    /// `true` while a text field has keyboard focus, so keyboard shortcuts should not fire.
+    pub fn editing(&self) -> bool {
+        self.focus.is_some()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +84,10 @@ impl Rect {
             && p[1] >= self.y as f32
             && p[1] < (self.y + self.h) as f32
     }
+
+    fn intersects(self, o: Rect) -> bool {
+        self.x < o.x + o.w && o.x < self.x + self.w && self.y < o.y + o.h && o.y < self.y + self.h
+    }
 }
 
 fn id_of(label: &str) -> u64 {
@@ -85,6 +104,7 @@ pub struct Ui<'a> {
     x: u32,
     y: u32,
     width: u32,
+    clip: Rect,
 }
 
 impl<'a> Ui<'a> {
@@ -96,6 +116,12 @@ impl<'a> Ui<'a> {
         origin: [u32; 2],
         width: u32,
     ) -> Self {
+        let clip = Rect {
+            x: 0,
+            y: 0,
+            w: img.width,
+            h: img.height,
+        };
         Self {
             img,
             input,
@@ -103,7 +129,19 @@ impl<'a> Ui<'a> {
             x: origin[0],
             y: origin[1],
             width,
+            clip,
         }
+    }
+
+    /// Limits drawing and pointer hits to the rectangle at `(x, y)` with size `w` by `h`. Widgets
+    /// outside it are cut off and cannot be clicked.
+    pub fn clip(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        self.clip = Rect { x, y, w, h };
+    }
+
+    /// The row position after the last widget, in pixels. A caller uses it to size a scroll area.
+    pub fn bottom(&self) -> u32 {
+        self.y
     }
 
     /// Writes `text` in the foreground colour at the next row.
@@ -115,9 +153,19 @@ impl<'a> Ui<'a> {
 
     /// A push button. Returns `true` on the release that completes a click that began on it.
     pub fn button(&mut self, label: &str) -> bool {
+        self.choice_row(label, false)
+    }
+
+    /// A button that shows whether it is `selected`, for picking one of several options. Returns
+    /// `true` on a completed click, like [`Ui::button`].
+    pub fn choice(&mut self, label: &str, selected: bool) -> bool {
+        self.choice_row(label, selected)
+    }
+
+    fn choice_row(&mut self, label: &str, selected: bool) -> bool {
         let id = id_of(label);
         let r = self.row();
-        let hot = r.contains(self.input.pos);
+        let hot = self.hit(r);
         if hot && self.input.pressed {
             self.state.active = Some(id);
         }
@@ -127,7 +175,9 @@ impl<'a> Ui<'a> {
             clicked = hot;
         }
         let pressed_here = self.state.active == Some(id) && self.input.down;
-        let fill = if pressed_here {
+        let fill = if selected {
+            ACCENT
+        } else if pressed_here {
             ACTIVE
         } else if hot {
             HOT
@@ -140,52 +190,45 @@ impl<'a> Ui<'a> {
         clicked
     }
 
-    /// A horizontal slider for `value` in `min..=max`. Returns `true` when the value changed.
-    pub fn slider(&mut self, label: &str, value: &mut f32, min: f32, max: f32) -> bool {
+    /// A single-line text field. Click it to focus it; typed characters are appended and
+    /// Backspace removes the last one. A click elsewhere removes the focus. Returns `true` when
+    /// the text changed. Long text shows its end.
+    pub fn text_field(&mut self, label: &str, text: &mut String) -> bool {
         let id = id_of(label);
         let r = self.row();
-        let label_w = self.width / 3;
-        let track = Rect {
-            x: r.x + label_w,
-            y: r.y + (ROW - TRACK_H) / 2,
-            w: self.width - label_w,
-            h: TRACK_H,
-        };
-        let hit = Rect {
-            x: track.x,
-            y: r.y,
-            w: track.w,
-            h: ROW,
-        };
-        if hit.contains(self.input.pos) && self.input.pressed {
-            self.state.active = Some(id);
+        if self.input.pressed {
+            if self.hit(r) {
+                self.state.focus = Some(id);
+            } else if self.state.focus == Some(id) {
+                self.state.focus = None;
+            }
         }
+        let focused = self.state.focus == Some(id);
         let mut changed = false;
-        if self.state.active == Some(id) && self.input.down {
-            let t = fraction(self.input.pos[0], track.x, track.w);
-            let nv = min + t * (max - min);
-            if nv != *value {
-                *value = nv;
+        if focused {
+            for c in self.input.text.chars().filter(|c| !c.is_control()) {
+                text.push(c);
+                changed = true;
+            }
+            if self.input.backspace && text.pop().is_some() {
                 changed = true;
             }
         }
-        if self.input.released && self.state.active == Some(id) {
-            self.state.active = None;
+        self.fill(r, if focused { ACTIVE } else { TRACK });
+        let fit = (self.width.saturating_sub(2 * PAD) / GLYPH).saturating_sub(1) as usize;
+        let count = text.chars().count();
+        let mut shown: String = text.chars().skip(count.saturating_sub(fit)).collect();
+        if focused {
+            shown.push('_');
         }
-        let t = if max > min {
-            ((*value - min) / (max - min)).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        self.text(r.x + PAD, r.y + (ROW - GLYPH) / 2, label, FG);
-        self.fill(track, TRACK);
-        let filled = Rect {
-            w: (t * track.w as f32).round() as u32,
-            ..track
-        };
-        self.fill(filled, ACCENT);
+        self.text(r.x + PAD, r.y + (ROW - GLYPH) / 2, &shown, FG);
         self.advance();
         changed
+    }
+
+    /// A horizontal slider for `value` in `min..=max`. Returns `true` when the value changed.
+    pub fn slider(&mut self, label: &str, value: &mut f32, min: f32, max: f32) -> bool {
+        self.slider_with_id(label, label, value, min, max)
     }
 
     /// Three sliders for an RGB colour in `0..=1`. Returns `true` when any channel changed.
@@ -239,7 +282,7 @@ impl<'a> Ui<'a> {
 
         let mut changed = false;
         let pos = self.input.pos;
-        if r.contains(pos) && self.input.pressed {
+        if self.hit(r) && self.input.pressed {
             let nearest = points
                 .iter()
                 .enumerate()
@@ -296,7 +339,7 @@ impl<'a> Ui<'a> {
             w: track.w,
             h: ROW,
         };
-        if hit.contains(self.input.pos) && self.input.pressed {
+        if self.hit(hit) && self.input.pressed {
             self.state.active = Some(id);
         }
         let mut changed = false;
@@ -325,6 +368,11 @@ impl<'a> Ui<'a> {
         changed
     }
 
+    /// `true` when the pointer is over `r` and inside the clip rectangle.
+    fn hit(&self, r: Rect) -> bool {
+        r.contains(self.input.pos) && self.clip.contains(self.input.pos) && self.clip.intersects(r)
+    }
+
     fn row(&self) -> Rect {
         Rect {
             x: self.x,
@@ -339,8 +387,12 @@ impl<'a> Ui<'a> {
     }
 
     fn put(&mut self, x: i64, y: i64, c: [u8; 4]) {
-        if x >= 0 && y >= 0 && (x as u32) < self.img.width && (y as u32) < self.img.height {
-            self.img.set(x as u32, y as u32, c);
+        if x < 0 || y < 0 {
+            return;
+        }
+        let (x, y) = (x as u32, y as u32);
+        if x < self.img.width && y < self.img.height && self.clip.contains([x as f32, y as f32]) {
+            self.img.set(x, y, c);
         }
     }
 
@@ -419,6 +471,7 @@ mod tests {
             down,
             pressed,
             released,
+            ..Default::default()
         }
     }
 
@@ -439,7 +492,7 @@ mod tests {
         let mut img = frame();
         let mut st = UiState::default();
         let press = at([10.0, 8.0], true, true, false);
-        let mut ui = Ui::new(&mut img, press, &mut st, [0, 0], 100);
+        let mut ui = Ui::new(&mut img, press.clone(), &mut st, [0, 0], 100);
         assert!(!ui.button("ok"));
         let up_outside = at([150.0, 150.0], false, false, true);
         let mut ui = Ui::new(&mut img, up_outside, &mut st, [0, 0], 100);
@@ -448,11 +501,67 @@ mod tests {
             "release away from the button is not a click"
         );
 
-        let mut ui = Ui::new(&mut img, press, &mut st, [0, 0], 100);
+        let mut ui = Ui::new(&mut img, press.clone(), &mut st, [0, 0], 100);
         assert!(!ui.button("ok"));
         let up = at([10.0, 8.0], false, false, true);
         let mut ui = Ui::new(&mut img, up, &mut st, [0, 0], 100);
         assert!(ui.button("ok"));
+    }
+
+    #[test]
+    fn clipped_widgets_are_not_clickable_outside_the_clip() {
+        let mut img = frame();
+        let mut st = UiState::default();
+        let press = at([10.0, 8.0], true, true, false);
+        let mut ui = Ui::new(&mut img, press.clone(), &mut st, [0, 0], 100);
+        ui.clip(0, 40, 100, 100);
+        assert!(!ui.button("ok"));
+        assert_eq!(
+            img.get(0, 0),
+            [0, 0, 0, 255],
+            "clipped pixels stay untouched"
+        );
+    }
+
+    #[test]
+    fn choice_shows_the_selected_option_in_the_accent_colour() {
+        let mut img = frame();
+        let mut st = UiState::default();
+        let mut ui = Ui::new(&mut img, Input::default(), &mut st, [0, 0], 100);
+        ui.choice("Axial", true);
+        assert_eq!(img.get(99, 0), ACCENT);
+    }
+
+    #[test]
+    fn text_field_takes_typed_characters_while_focused() {
+        let mut img = frame();
+        let mut st = UiState::default();
+        let mut text = String::from("ab");
+        let click = at([10.0, 8.0], true, true, false);
+        let mut ui = Ui::new(&mut img, click, &mut st, [0, 0], 100);
+        assert!(!ui.text_field("path", &mut text));
+        assert!(st.editing());
+
+        let typed = Input {
+            text: "c".into(),
+            ..Default::default()
+        };
+        let mut ui = Ui::new(&mut img, typed, &mut st, [0, 0], 100);
+        assert!(ui.text_field("path", &mut text));
+        assert_eq!(text, "abc");
+
+        let back = Input {
+            backspace: true,
+            ..Default::default()
+        };
+        let mut ui = Ui::new(&mut img, back, &mut st, [0, 0], 100);
+        assert!(ui.text_field("path", &mut text));
+        assert_eq!(text, "ab");
+
+        let away = at([150.0, 150.0], true, true, false);
+        let mut ui = Ui::new(&mut img, away, &mut st, [0, 0], 100);
+        ui.text_field("path", &mut text);
+        assert!(!st.editing(), "a click elsewhere removes the focus");
     }
 
     #[test]
@@ -462,7 +571,7 @@ mod tests {
         let mut v = 0.5f32;
         let track_x = 100 / 3;
         let press = at([(track_x + 1) as f32, 8.0], true, true, false);
-        let mut ui = Ui::new(&mut img, press, &mut st, [0, 0], 100);
+        let mut ui = Ui::new(&mut img, press.clone(), &mut st, [0, 0], 100);
         assert!(ui.slider("gain", &mut v, 0.0, 1.0));
         assert!(
             v < 0.05,
@@ -480,7 +589,7 @@ mod tests {
         let up = at([99.0, 8.0], false, false, true);
         let mut ui = Ui::new(&mut img, up, &mut st, [0, 0], 100);
         assert!(!ui.slider("gain", &mut v, 0.0, 1.0));
-        assert_eq!(st, UiState::default());
+        assert_eq!(st.active, None);
     }
 
     #[test]
@@ -489,7 +598,7 @@ mod tests {
         let mut st = UiState::default();
         let mut rgb = [0.0f32, 0.5, 1.0];
         let press = at([99.0, 12.0], true, true, false);
-        let mut ui = Ui::new(&mut img, press, &mut st, [0, 0], 100);
+        let mut ui = Ui::new(&mut img, press.clone(), &mut st, [0, 0], 100);
         assert!(ui.colour("tint", &mut rgb));
         assert!(rgb[0] > 0.95, "red follows the pointer on its row");
         assert_eq!(rgb[1], 0.5);
@@ -527,11 +636,13 @@ mod tests {
         let mut v = 0.0f32;
         let mut rgb = [0.0f32; 3];
         let mut pts = vec![[0.0, 0.0], [1.0, 1.0]];
+        let mut text = String::new();
         let mut ui = Ui::new(&mut img, Input::default(), &mut st, [100, 100], 64);
         ui.label("far away");
         ui.button("b");
         ui.slider("s", &mut v, 0.0, 1.0);
         ui.colour("c", &mut rgb);
         ui.curve("k", &mut pts);
+        ui.text_field("t", &mut text);
     }
 }

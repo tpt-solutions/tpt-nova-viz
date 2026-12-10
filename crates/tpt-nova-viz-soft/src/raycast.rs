@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Front-to-back direct volume rendering on the CPU. This follows the GPU raycaster's shader
-//! (`volume.wgsl` in `tpt-nova-viz-render`): the same trilinear sampling, window/level mapping,
+//! (the `volume.wgsl` that the removed GPU crate had): the same trilinear sampling, window/level mapping,
 //! lookup-table interpolation, opacity correction for the step length, and clip plane.
 //!
 //! Each pixel's ray is independent, so the rows are shared across threads. The output does not

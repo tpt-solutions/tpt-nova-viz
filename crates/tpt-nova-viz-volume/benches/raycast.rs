@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Direct volume rendering of a 512³ volume at 1024 × 1024, on the CPU (`render_dvr`, which runs
-//! `tpt-nova-viz-soft`) and on the GPU (`render_dvr_uploaded`, the viewer's path, when an adapter
-//! is available).
+//! Direct volume rendering of a 512³ volume at 1024 × 1024 on the CPU (`render_dvr`, which runs
+//! `tpt-nova-viz-soft`), the viewer's path.
 //!
 //! Dependency-free harness (`harness = false`). Run with
 //! `cargo bench -p tpt-nova-viz-volume --bench raycast`. Timings are wall-clock on the current
@@ -10,10 +9,9 @@
 use std::hint::black_box;
 use std::time::Instant;
 use tpt_nova_viz_core::DVec3;
-use tpt_nova_viz_render::GpuRenderer;
 use tpt_nova_viz_volume::{
-    render_dvr, render_dvr_uploaded, upload_volume, ClipPlane, Curve, RayCamera, RenderOptions,
-    TransferControlPoint, TransferFunction, Volume,
+    render_dvr, ClipPlane, Curve, RayCamera, RenderOptions, TransferControlPoint, TransferFunction,
+    Volume,
 };
 
 const N: usize = 512;
@@ -75,23 +73,6 @@ fn main() {
         cpu * 1e3,
         pixels / cpu / 1e6
     );
-
-    match GpuRenderer::new() {
-        Ok(mut gpu) => {
-            println!("gpu   adapter {}", gpu.adapter_name());
-            let uploaded = upload_volume(&mut gpu, &volume).unwrap();
-            let gpu_t = time(|| {
-                render_dvr_uploaded(&mut gpu, &uploaded, &tf, &camera, SIZE, SIZE, &opts).unwrap()
-            });
-            println!(
-                "gpu   render_dvr_uploaded 512^3 at {SIZE}x{SIZE}: median {:.1} ms ({:.2} M pixels/s)",
-                gpu_t * 1e3,
-                pixels / gpu_t / 1e6
-            );
-            println!("gap   CPU is {:.1}x the GPU time", cpu / gpu_t);
-        }
-        Err(e) => println!("gpu   skipped: no GPU adapter ({e})"),
-    }
 }
 
 /// Median wall-clock seconds over `ITERS` runs, after one warm-up run.

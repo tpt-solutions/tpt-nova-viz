@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Desktop viewer for tpt-nova-viz: a wgpu viewport drawn inside an egui window.
-//!
-//! `tpt-nova-viz-render` draws the scene into a texture on the same wgpu device that egui draws
-//! with. The texture is registered with egui as a native texture and shown in the central
-//! panel. egui-winit handles input. [`run`] opens the window and runs until it is closed.
+//! Desktop viewer for tpt-nova-viz: a CPU frame, drawn with the immediate-mode widgets of
+//! `tpt-nova-viz-gui` and shown in a `tpt-window` window. The scene and the volume are drawn by
+//! `tpt-nova-viz-soft`. [`run`] opens the window and runs until it is closed.
 //!
 //! Set `TPT_VIEWER_FRAMES` to a number of frames to exit after that many, for smoke tests.
 mod app;
@@ -16,4 +14,3 @@ mod ui;
 
 pub use app::run;
 pub use scene::{camera, demo_scene, ViewerState, POINT_SIZE_RANGE};
-pub use ui::viewer_ui;

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Triangle shading: the fixed-light Lambert term and Cook-Torrance GGX. These follow the
-//! shader the GPU renderer used, and match the CPU `PbrModel` in `tpt-nova-viz-cad`.
+//! shader the removed GPU renderer used, and match the CPU `PbrModel` in `tpt-nova-viz-cad`.
 use tpt_nova_viz_core::DVec3;
 
 /// The fixed light direction, normalised.

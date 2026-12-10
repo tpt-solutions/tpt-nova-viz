@@ -1,29 +1,28 @@
 # SPDX-License-Identifier: MIT OR Apache-2.0
 [package]
 name = "tpt-nova-viz-ui"
-description = "Desktop viewer for tpt-nova-viz: a wgpu viewport drawn inside an egui window"
+description = "Desktop viewer for tpt-nova-viz: CPU-drawn panels in a tpt-window window"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 authors.workspace = true
 repository.workspace = true
 publish = false
+readme = "README.md"
+keywords = ["viewer", "dicom", "volume-rendering", "point-cloud"]
+categories = ["gui", "rendering"]
 
 [dependencies]
 tpt-nova-viz-core.workspace = true
-tpt-nova-viz-render.workspace = true
 tpt-nova-viz-volume.workspace = true
 tpt-nova-viz-soft.workspace = true
 tpt-nova-viz-export.workspace = true
 tpt-nova-viz-measure.workspace = true
 tpt-nova-viz-pointcloud.workspace = true
-egui.workspace = true
-egui-winit.workspace = true
-egui-wgpu.workspace = true
-winit.workspace = true
-wgpu.workspace = true
-pollster.workspace = true
-rfd.workspace = true
+tpt-nova-viz-gui = { path = "../tpt-nova-viz-gui" }
+tpt-nova-viz-window = { path = "../tpt-nova-viz-window" }
+# Pinned to the same commit as tpt-nova-viz-window (see deny.toml allow-git).
+tpt-window = { git = "https://github.com/tpt-solutions/tpt-window", rev = "0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b" }
 
 [[bin]]
 name = "tpt-nova-viz-viewer"

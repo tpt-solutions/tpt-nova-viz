@@ -4,7 +4,7 @@
 use std::ops::RangeInclusive;
 use tpt_nova_viz_core::{Aabb, DVec3, ViewParams, VizResult};
 use tpt_nova_viz_pointcloud::{LodSettings, Octree};
-use tpt_nova_viz_render::{Scene, ScenePoint};
+use tpt_nova_viz_soft::{Scene, ScenePoint};
 use tpt_nova_viz_volume::{Axis, RayCamera, RenderOptions, TransferFunction, Volume};
 
 /// Most points drawn from a point cloud in one frame. Nodes beyond this are skipped.
@@ -364,6 +364,8 @@ pub fn volume_options(state: &ViewerState) -> RenderOptions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use tpt_nova_viz_soft::SoftRenderer;
 
     #[test]
     fn slice_clicks_map_to_voxel_centres_with_the_image_flipped() {
@@ -438,13 +440,10 @@ mod tests {
     }
 
     #[test]
-    fn demo_scene_draws_points_on_the_gpu() {
-        let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("viewer demo scene") else {
-            return;
-        };
-        let target = renderer.create_render_target(64, 64).unwrap();
-        renderer.render_into(&target, &demo_scene(6.0), &[], &camera(64, 64));
-        let img = renderer.read_target(&target).unwrap();
+    fn demo_scene_draws_points() {
+        let img = SoftRenderer::new()
+            .render(&demo_scene(6.0), &camera(64, 64), 64, 64)
+            .unwrap();
         let background = [BACKGROUND[0], BACKGROUND[1], BACKGROUND[2], BACKGROUND[3]];
         assert!(img
             .pixels
@@ -455,24 +454,11 @@ mod tests {
     }
 
     #[test]
-    fn phantom_draws_on_the_gpu() {
-        let Some(mut renderer) = tpt_nova_viz_render::gpu_for_test("viewer phantom") else {
-            return;
-        };
-        let volume = phantom().unwrap();
-        let uploaded = tpt_nova_viz_volume::upload_volume(&mut renderer, &volume).unwrap();
-        let target = renderer.create_render_target(64, 64).unwrap();
+    fn phantom_draws_a_volume() {
+        let volume = Arc::new(phantom().unwrap());
         let state = ViewerState::default();
-        tpt_nova_viz_volume::render_dvr_uploaded_into(
-            &mut renderer,
-            &target,
-            &uploaded,
-            &tpt_nova_viz_volume::TransferFunction::default(),
-            &volume_camera(),
-            &volume_options(&state),
-        )
-        .unwrap();
-        let img = renderer.read_target(&target).unwrap();
+        let content = crate::export::ExportContent::for_view(&state, &volume, None);
+        let img = crate::export::render_content(&content, 64, 64).unwrap();
         assert!(img.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
     }
 }

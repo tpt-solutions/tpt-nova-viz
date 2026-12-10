@@ -1,18 +1,27 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The egui layout: a controls panel on the left and the viewport filling the rest.
+//! The viewer's layout, drawn with the immediate-mode widgets of `tpt-nova-viz-gui`: a controls
+//! sidebar on the left, a status line under the viewport, and the keyboard shortcut list.
 use crate::scene::{
     ViewMode, ViewerState, EXPORT_SCALE_MAX, LEVEL_RANGE, POINT_SIZE_RANGE, WINDOW_RANGE,
 };
-use egui::{
-    CentralPanel, Image, Key, Panel, ScrollArea, Sense, Slider, TextureId, Ui, Vec2, Window,
-};
-use tpt_nova_viz_core::Color;
+use tpt_nova_viz_core::{Color, RgbaImage};
+use tpt_nova_viz_gui::{Ui, GAP, ROW};
 use tpt_nova_viz_volume::{Axis, Curve, TransferFunction};
+
+/// Width of the controls sidebar, in pixels.
+pub const SIDEBAR_W: u32 = 220;
+/// Height of the status line under the viewport, in pixels.
+pub const STATUS_H: u32 = ROW + 2 * GAP;
+/// Background of the whole window behind the viewport.
+pub const CANVAS_BG: [u8; 4] = [24, 24, 30, 255];
+/// Background of the sidebar and the status line.
+pub const PANEL_BG: [u8; 4] = [30, 30, 38, 255];
 
 /// Value a newly added control point or opacity point starts at, over normalised `0..=1`.
 const NEW_POINT_VALUE: f32 = 0.5;
 
-/// Keyboard shortcuts, shown in the overlay. Keep this list in step with [`handle_shortcuts`].
+/// Keyboard shortcuts, shown in the overlay. Keep this list in step with the key handling in
+/// `app.rs`.
 pub const SHORTCUTS: &[(&str, &str)] = &[
     ("V", "Show the volume"),
     ("P", "Show the points"),
@@ -23,334 +32,234 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Esc", "Close this list"),
 ];
 
-/// Applies the keyboard shortcuts unless a text field has keyboard focus.
-fn handle_shortcuts(ui: &Ui, state: &mut ViewerState) {
-    if ui.ctx().egui_wants_keyboard_input() {
-        return;
+/// Fills a rectangle of `img` with `c`, clipped to the image.
+pub fn fill_rect(img: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32, c: [u8; 4]) {
+    for py in y..(y + h).min(img.height) {
+        for px in x..(x + w).min(img.width) {
+            img.set(px, py, c);
+        }
     }
-    ui.input(|i| {
-        if i.key_pressed(Key::V) {
-            state.mode = ViewMode::Volume;
-        }
-        if i.key_pressed(Key::P) {
-            state.mode = ViewMode::Points;
-        }
-        if i.key_pressed(Key::S) {
-            state.mode = ViewMode::Slice;
-        }
-        if i.modifiers.command && i.key_pressed(Key::Z) && !i.modifiers.shift {
-            state.undo_requested = true;
-        }
-        if i.modifiers.command
-            && (i.key_pressed(Key::Y) || (i.modifiers.shift && i.key_pressed(Key::Z)))
-        {
-            state.redo_requested = true;
-        }
-        // `?` arrives as text, since it is a shifted key on most layouts.
-        let question = i
-            .events
-            .iter()
-            .any(|e| matches!(e, egui::Event::Text(t) if t == "?"));
-        if i.key_pressed(Key::F1) || question {
-            state.show_shortcuts = !state.show_shortcuts;
-        }
-        if i.key_pressed(Key::Escape) {
-            state.show_shortcuts = false;
-        }
-    });
 }
 
-/// The shortcut overlay, drawn as a floating window while it is open.
-fn shortcut_overlay(ui: &Ui, state: &mut ViewerState) {
-    if !state.show_shortcuts {
-        return;
+/// The controls: what is shown, the settings for it, and the buttons that set the frame's
+/// requests. Returns nothing; the viewer reads the flags on the next frame.
+pub fn sidebar(ui: &mut Ui, state: &mut ViewerState) {
+    ui.label("Viewer");
+    ui.label("Show");
+    if ui.choice("Volume", state.mode == ViewMode::Volume) {
+        state.mode = ViewMode::Volume;
     }
-    let mut open = state.show_shortcuts;
-    Window::new("Keyboard shortcuts")
-        .open(&mut open)
-        .collapsible(false)
-        .resizable(false)
-        .show(ui.ctx(), |ui| {
-            egui::Grid::new("shortcuts").striped(true).show(ui, |ui| {
-                for (keys, action) in SHORTCUTS {
-                    ui.monospace(*keys);
-                    ui.label(*action);
-                    ui.end_row();
-                }
-            });
-        });
-    state.show_shortcuts = open;
+    if ui.choice("Points", state.mode == ViewMode::Points) {
+        state.mode = ViewMode::Points;
+    }
+    if ui.choice("Slice", state.mode == ViewMode::Slice) {
+        state.mode = ViewMode::Slice;
+    }
+    ui.label("");
+    match state.mode {
+        ViewMode::Volume => {
+            window_and_level(ui, state);
+            ui.label("DICOM folder");
+            ui.text_field("dicom path", &mut state.dicom_path);
+            if ui.button("Browse...") {
+                state.browse_requested = true;
+            }
+            if ui.button("Load") {
+                state.load_requested = true;
+            }
+            ui.label(state.status.as_str());
+            ui.label("");
+            transfer_editor(ui, &mut state.transfer);
+        }
+        ViewMode::Points => {
+            ui.slider(
+                "Size",
+                &mut state.point_size,
+                *POINT_SIZE_RANGE.start(),
+                *POINT_SIZE_RANGE.end(),
+            );
+            ui.label("Point cloud file");
+            ui.label("LAS, PTS, XYZ, E57");
+            ui.text_field("cloud path", &mut state.cloud_path);
+            if ui.button("Browse...") {
+                state.cloud_browse_requested = true;
+            }
+            if ui.button("Load point cloud") {
+                state.cloud_requested = true;
+            }
+        }
+        ViewMode::Slice => {
+            ui.label("Axis");
+            if ui.choice("Axial", state.slice_axis == Axis::Axial) {
+                state.slice_axis = Axis::Axial;
+            }
+            if ui.choice("Coronal", state.slice_axis == Axis::Coronal) {
+                state.slice_axis = Axis::Coronal;
+            }
+            if ui.choice("Sagittal", state.slice_axis == Axis::Sagittal) {
+                state.slice_axis = Axis::Sagittal;
+            }
+            let last = state.slice_count.saturating_sub(1) as f32;
+            let mut index = state.slice_index as f32;
+            if ui.slider("Slice", &mut index, 0.0, last) {
+                state.slice_index = index.round().clamp(0.0, last) as usize;
+            }
+            window_and_level(ui, state);
+            ui.label("Click two points. Right-click drops the first.");
+            ui.label(&format!("Points placed: {}/2", state.pending_points));
+            for line in &state.measure_lines {
+                ui.label(line);
+            }
+            if ui.button("Undo") {
+                state.undo_requested = true;
+            }
+            if ui.button("Redo") {
+                state.redo_requested = true;
+            }
+            ui.label("Report file (.pdf)");
+            ui.text_field("report path", &mut state.report_path);
+            if ui.button("Save report (PDF)") {
+                state.report_requested = true;
+            }
+        }
+    }
+    ui.label("");
+    if ui.button("Keyboard shortcuts (?)") {
+        state.show_shortcuts = !state.show_shortcuts;
+    }
+    ui.label("");
+    ui.label("Save image as");
+    ui.text_field("export path", &mut state.export_path);
+    let mut scale = state.export_scale as f32;
+    if ui.slider("Scale", &mut scale, 1.0, EXPORT_SCALE_MAX as f32) {
+        state.export_scale = scale.round().clamp(1.0, EXPORT_SCALE_MAX as f32) as u32;
+    }
+    if ui.button("Export image") {
+        state.export_requested = true;
+    }
+}
+
+/// The window and level sliders, shared by the volume and slice views.
+fn window_and_level(ui: &mut Ui, state: &mut ViewerState) {
+    ui.slider(
+        "Window",
+        &mut state.window,
+        *WINDOW_RANGE.start(),
+        *WINDOW_RANGE.end(),
+    );
+    ui.slider(
+        "Level",
+        &mut state.level,
+        *LEVEL_RANGE.start(),
+        *LEVEL_RANGE.end(),
+    );
 }
 
 /// The status line under the viewport. It shows what is on screen and the numbers behind it.
-fn status_bar(ui: &mut Ui, state: &ViewerState) {
-    ui.horizontal(|ui| {
-        match state.mode {
-            ViewMode::Volume => {
-                ui.label("Volume");
-                match (state.volume_dims, state.volume_spacing_m) {
-                    (Some([x, y, z]), Some([sx, sy, sz])) => ui.label(format!(
-                        "| {x} x {y} x {z} voxels | spacing {:.3} x {:.3} x {:.3} mm",
-                        sx * 1000.0,
-                        sy * 1000.0,
-                        sz * 1000.0
-                    )),
-                    _ => ui.label("| no volume"),
-                };
-            }
-            ViewMode::Slice => {
-                let axis = match state.slice_axis {
-                    Axis::Axial => "axial",
-                    Axis::Coronal => "coronal",
-                    Axis::Sagittal => "sagittal",
-                };
-                ui.label(format!(
-                    "Slice {axis} {} of {} | measurements {} | points placed {}/2",
-                    state.slice_index.min(state.slice_count.saturating_sub(1)) + 1,
-                    state.slice_count,
-                    state.measure_lines.len(),
-                    state.pending_points
-                ));
-            }
-            ViewMode::Points => {
-                match state.cloud_stats {
-                    Some(stats) => ui.label(format!(
-                        "Points | {} of {} points drawn | {} LOD nodes",
-                        stats.drawn, stats.total, stats.nodes
-                    )),
-                    None => ui.label("Points | demo grid | LOD: load a point cloud to see it"),
-                };
-            }
-        };
-        if !state.status.is_empty() {
-            ui.separator();
-            ui.label(state.status.as_str());
+pub fn status_bar(ui: &mut Ui, state: &ViewerState) {
+    let what = match state.mode {
+        ViewMode::Volume => match (state.volume_dims, state.volume_spacing_m) {
+            (Some([x, y, z]), Some([sx, sy, sz])) => format!(
+                "Volume | {x} x {y} x {z} voxels | spacing {:.3} x {:.3} x {:.3} mm",
+                sx * 1000.0,
+                sy * 1000.0,
+                sz * 1000.0
+            ),
+            _ => "Volume | no volume".to_owned(),
+        },
+        ViewMode::Slice => {
+            let axis = match state.slice_axis {
+                Axis::Axial => "axial",
+                Axis::Coronal => "coronal",
+                Axis::Sagittal => "sagittal",
+            };
+            format!(
+                "Slice {axis} {} of {} | measurements {} | points placed {}/2",
+                state.slice_index.min(state.slice_count.saturating_sub(1)) + 1,
+                state.slice_count,
+                state.measure_lines.len(),
+                state.pending_points
+            )
         }
-    });
+        ViewMode::Points => match state.cloud_stats {
+            Some(stats) => format!(
+                "Points | {} of {} points drawn | {} LOD nodes",
+                stats.drawn, stats.total, stats.nodes
+            ),
+            None => "Points | demo grid | LOD: load a point cloud to see it".to_owned(),
+        },
+    };
+    let line = if state.status.is_empty() {
+        what
+    } else {
+        format!("{what} | {}", state.status)
+    };
+    ui.label(&line);
 }
 
-/// Lays out the controls and the viewport in `ui`. The viewport is shown from `texture` when
-/// one is given, or from `slice` in the slice view. Returns the size of the viewport area in
-/// points, so the caller can size the render target to match.
-pub fn viewer_ui(
-    ui: &mut Ui,
-    state: &mut ViewerState,
-    texture: Option<TextureId>,
-    slice: Option<TextureId>,
-) -> Vec2 {
-    handle_shortcuts(ui, state);
-    shortcut_overlay(ui, state);
-    Panel::bottom("status").show(ui, |ui| status_bar(ui, state));
-    Panel::left("controls")
-        .resizable(false)
-        .default_size(220.0)
-        .show(ui, |ui| {
-            // The controls are taller than a small window.
-            ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.heading("Viewer");
-                    ui.separator();
-                    ui.label("Show");
-                    ui.radio_value(&mut state.mode, ViewMode::Volume, "Volume");
-                    ui.radio_value(&mut state.mode, ViewMode::Points, "Points");
-                    ui.radio_value(&mut state.mode, ViewMode::Slice, "Slice");
-                    ui.separator();
-                    match state.mode {
-                        ViewMode::Volume => {
-                            ui.label("Window");
-                            ui.add(Slider::new(&mut state.window, WINDOW_RANGE));
-                            ui.label("Level");
-                            ui.add(Slider::new(&mut state.level, LEVEL_RANGE));
-                            ui.separator();
-                            ui.label("DICOM folder");
-                            ui.text_edit_singleline(&mut state.dicom_path);
-                            ui.horizontal(|ui| {
-                                if ui.button("Browse...").clicked() {
-                                    state.browse_requested = true;
-                                }
-                                if ui.button("Load").clicked() {
-                                    state.load_requested = true;
-                                }
-                            });
-                            ui.label(state.status.as_str());
-                            ui.separator();
-                            transfer_editor(ui, &mut state.transfer);
-                        }
-                        ViewMode::Points => {
-                            ui.label("Point size");
-                            ui.add(
-                                Slider::new(&mut state.point_size, POINT_SIZE_RANGE).suffix(" px"),
-                            );
-                            ui.separator();
-                            ui.label("Point cloud file (LAS, PTS, XYZ, E57)");
-                            ui.text_edit_singleline(&mut state.cloud_path);
-                            ui.horizontal(|ui| {
-                                if ui.button("Browse...").clicked() {
-                                    state.cloud_browse_requested = true;
-                                }
-                                if ui.button("Load").clicked() {
-                                    state.cloud_requested = true;
-                                }
-                            });
-                        }
-                        ViewMode::Slice => {
-                            ui.label("Axis");
-                            ui.horizontal(|ui| {
-                                ui.radio_value(&mut state.slice_axis, Axis::Axial, "Axial");
-                                ui.radio_value(&mut state.slice_axis, Axis::Coronal, "Coronal");
-                                ui.radio_value(&mut state.slice_axis, Axis::Sagittal, "Sagittal");
-                            });
-                            let last = state.slice_count.saturating_sub(1);
-                            ui.label("Slice");
-                            ui.add(Slider::new(&mut state.slice_index, 0..=last));
-                            ui.label("Window");
-                            ui.add(Slider::new(&mut state.window, WINDOW_RANGE));
-                            ui.label("Level");
-                            ui.add(Slider::new(&mut state.level, LEVEL_RANGE));
-                            ui.separator();
-                            ui.label("Measure: click two points on the slice. Right-click drops the first.");
-                            ui.label(format!("Points placed: {}/2", state.pending_points));
-                            for line in &state.measure_lines {
-                                ui.label(line.as_str());
-                            }
-                            ui.horizontal(|ui| {
-                                if ui.button("Undo").clicked() {
-                                    state.undo_requested = true;
-                                }
-                                if ui.button("Redo").clicked() {
-                                    state.redo_requested = true;
-                                }
-                            });
-                            ui.label("Report file (.pdf)");
-                            ui.text_edit_singleline(&mut state.report_path);
-                            if ui.button("Save report (PDF)").clicked() {
-                                state.report_requested = true;
-                            }
-                        }
-                    }
-                    ui.separator();
-                    if ui.button("Keyboard shortcuts (?)").clicked() {
-                        state.show_shortcuts = true;
-                    }
-                    ui.separator();
-                    ui.label("Save image as");
-                    ui.text_edit_singleline(&mut state.export_path);
-                    ui.label("Size (x viewport)");
-                    ui.add(Slider::new(&mut state.export_scale, 1..=EXPORT_SCALE_MAX).suffix("x"));
-                    if ui.button("Export image").clicked() {
-                        state.export_requested = true;
-                    }
-                });
-        });
-
-    let mut viewport = Vec2::ZERO;
-    CentralPanel::default().show(ui, |ui| {
-        viewport = ui.available_size();
-        if state.mode == ViewMode::Slice {
-            match (slice, state.slice_px) {
-                (Some(id), Some([w, h])) => {
-                    let avail = ui.available_size();
-                    let scale = (avail.x / w.max(1) as f32)
-                        .min(avail.y / h.max(1) as f32)
-                        .max(0.0);
-                    let size = Vec2::new(w as f32 * scale, h as f32 * scale);
-                    let response = ui.add(
-                        Image::new(egui::load::SizedTexture::new(id, size)).sense(Sense::click()),
-                    );
-                    if response.clicked() {
-                        if let Some(pos) = response.interact_pointer_pos() {
-                            let r = response.rect;
-                            state.slice_click = Some([
-                                ((pos.x - r.min.x) / r.width().max(1.0)).clamp(0.0, 1.0),
-                                ((pos.y - r.min.y) / r.height().max(1.0)).clamp(0.0, 1.0),
-                            ]);
-                        }
-                    }
-                    if response.secondary_clicked() {
-                        state.measure_cancel = true;
-                    }
-                }
-                _ => {
-                    ui.label("No slice yet");
-                }
-            }
-            return;
-        }
-        match texture {
-            Some(id) => {
-                ui.add(Image::new(egui::load::SizedTexture::new(id, viewport)));
-            }
-            None => {
-                ui.label("Viewport unavailable");
-            }
-        }
-    });
-    viewport
+/// The shortcut list, one line per shortcut.
+pub fn shortcut_overlay(ui: &mut Ui) {
+    for (keys, action) in SHORTCUTS {
+        ui.label(&format!("{keys:<24} {action}"));
+    }
 }
 
 /// Edits the colour control points and the opacity curve of `tf`, over normalised values.
-fn transfer_editor(ui: &mut Ui, tf: &mut TransferFunction) {
-    ui.label("Colour");
+pub fn transfer_editor(ui: &mut Ui, tf: &mut TransferFunction) {
+    ui.label("Colour points: position, then R G B");
     let mut changed = false;
-    let mut remove_colour = None;
     for (i, point) in tf.control_points.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            changed |= ui.add(Slider::new(&mut point.value, 0.0..=1.0)).changed();
-            let mut rgb = [point.color.r, point.color.g, point.color.b];
-            if ui.color_edit_button_rgb(&mut rgb).changed() {
-                point.color = Color {
-                    r: rgb[0],
-                    g: rgb[1],
-                    b: rgb[2],
-                    a: point.color.a,
-                };
-                changed = true;
-            }
-            if ui.small_button("x").clicked() {
-                remove_colour = Some(i);
-            }
-        });
+        changed |= ui.slider(&format!("P{}", i + 1), &mut point.value, 0.0, 1.0);
+        let mut rgb = [point.color.r, point.color.g, point.color.b];
+        if ui.colour(&format!("C{}", i + 1), &mut rgb) {
+            point.color = Color {
+                r: rgb[0],
+                g: rgb[1],
+                b: rgb[2],
+                a: point.color.a,
+            };
+            changed = true;
+        }
     }
-    if let Some(i) = remove_colour {
-        tf.remove_control_point(i);
-        changed = true;
-    }
-    if ui.button("Add colour point").clicked() {
+    if ui.button("Add colour point") {
         tf.add_control_point(NEW_POINT_VALUE, Color::WHITE);
         changed = true;
+    }
+    if ui.button("Remove last colour point") {
+        let last = tf.control_points.len().checked_sub(1);
+        if let Some(i) = last {
+            tf.remove_control_point(i);
+            changed = true;
+        }
     }
     if changed {
         sort_control_points(tf);
     }
 
-    ui.label("Opacity");
-    let mut opacity = tf.opacity_curve.points().to_vec();
+    let mut opacity: Vec<[f32; 2]> = tf
+        .opacity_curve
+        .points()
+        .iter()
+        .map(|&(x, y)| [x, y])
+        .collect();
+    // The curve draws its own label, and sorts its points when a drag ends.
+    if ui.curve("Opacity", &mut opacity) {
+        tf.opacity_curve = Curve::new(opacity.iter().map(|p| (p[0], p[1])).collect());
+    }
     let mut opacity_changed = false;
-    let mut remove_opacity = None;
-    for (i, (x, y)) in opacity.iter_mut().enumerate() {
-        ui.horizontal(|ui| {
-            opacity_changed |= ui.add(Slider::new(x, 0.0..=1.0)).changed();
-            opacity_changed |= ui.add(Slider::new(y, 0.0..=1.0)).changed();
-            if ui.small_button("x").clicked() {
-                remove_opacity = Some(i);
-            }
-        });
-    }
-    if let Some(i) = remove_opacity {
-        opacity.remove(i);
+    if ui.button("Add opacity point") {
+        opacity.push([NEW_POINT_VALUE, 1.0]);
         opacity_changed = true;
     }
-    if ui.button("Add opacity point").clicked() {
-        opacity.push((NEW_POINT_VALUE, 1.0));
-        opacity_changed = true;
+    if ui.button("Remove last opacity point") {
+        opacity_changed |= opacity.pop().is_some();
     }
     if opacity_changed {
         // `Curve::new` sorts by position, so a dragged point may swap places with its neighbour.
-        tf.opacity_curve = Curve::new(opacity);
+        tf.opacity_curve = Curve::new(opacity.iter().map(|p| (p[0], p[1])).collect());
     }
 
-    if ui.button("Reset transfer").clicked() {
+    if ui.button("Reset transfer") {
         *tf = TransferFunction::default();
     }
 }
@@ -364,33 +273,23 @@ fn sort_control_points(tf: &mut TransferFunction) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use egui::{pos2, vec2, RawInput, Rect};
+    use tpt_nova_viz_gui::UiState;
     use tpt_nova_viz_volume::TransferControlPoint;
 
     #[test]
-    fn viewport_fills_the_window_beside_the_controls() {
-        let ctx = egui::Context::default();
+    fn sidebar_fits_its_width_without_panicking() {
+        let mut img = RgbaImage::new(SIDEBAR_W, 600);
+        let mut ui_state = UiState::default();
         let mut state = ViewerState::default();
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
-            ..Default::default()
-        };
-        let mut viewport = Vec2::ZERO;
-        let mut output = ctx.run_ui(input, |ui| {
-            viewport = viewer_ui(ui, &mut state, None, None);
-        });
-        // No renderer applies the texture uploads here, so clear them before the drop.
-        output.textures_delta.clear();
-        assert!(
-            viewport.x > 0.0 && viewport.x < 800.0,
-            "width {}",
-            viewport.x
+        let mut ui = Ui::new(
+            &mut img,
+            Default::default(),
+            &mut ui_state,
+            [4, 4],
+            SIDEBAR_W - 8,
         );
-        assert!(
-            viewport.y > 0.0 && viewport.y <= 600.0,
-            "height {}",
-            viewport.y
-        );
+        sidebar(&mut ui, &mut state);
+        assert!(ui.bottom() > 0);
     }
 
     #[test]
@@ -409,19 +308,26 @@ mod tests {
     }
 
     #[test]
-    fn editor_frame_runs_without_a_renderer() {
-        // Drives the Volume controls once, including the transfer editor, to catch layout panics.
-        let ctx = egui::Context::default();
+    fn viewer_opens_on_the_volume_controls() {
+        let mut img = RgbaImage::new(SIDEBAR_W, 600);
+        let mut ui_state = UiState::default();
         let mut state = ViewerState::default();
-        let input = RawInput {
-            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0))),
-            ..Default::default()
-        };
-        let mut output = ctx.run_ui(input, |ui| {
-            viewer_ui(ui, &mut state, None, None);
-        });
-        output.textures_delta.clear();
+        let mut ui = Ui::new(&mut img, Default::default(), &mut ui_state, [4, 4], 200);
+        sidebar(&mut ui, &mut state);
         assert_eq!(state.mode, ViewMode::Volume);
         assert!(!state.transfer.control_points.is_empty());
+    }
+
+    #[test]
+    fn status_line_names_the_view() {
+        let mut img = RgbaImage::new(600, STATUS_H);
+        let mut ui_state = UiState::default();
+        let state = ViewerState {
+            mode: ViewMode::Points,
+            ..Default::default()
+        };
+        let mut ui = Ui::new(&mut img, Default::default(), &mut ui_state, [0, 0], 600);
+        status_bar(&mut ui, &state);
+        assert!(img.pixels.iter().any(|&b| b != 0));
     }
 }

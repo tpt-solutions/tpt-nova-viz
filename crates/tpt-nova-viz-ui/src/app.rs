@@ -1,74 +1,80 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! The window and frame loop: winit events, the wgpu surface, and one egui frame per redraw.
+//! The window and frame loop on tpt-window. Window events become viewer state. Each frame is drawn
+//! on the CPU, with the viewport and the controls in one image, and shown with `present_rgba`.
 use crate::cloud::PendingCloud;
-use crate::export::{start_export, ExportContent};
+use crate::export::{render_content, start_export, ExportContent};
 use crate::load::PendingLoad;
 use crate::report::write_report;
 use crate::scene::{
     camera, camera_for_bounds, cloud_scene, demo_scene, phantom, slice_count, slice_point_world,
-    volume_camera, volume_options, ViewMode, ViewerState, CLOUD_POINT_BUDGET,
+    ViewMode, ViewerState, CLOUD_POINT_BUDGET,
 };
-use crate::ui::viewer_ui;
+use crate::ui::{
+    fill_rect, shortcut_overlay, sidebar, status_bar, CANVAS_BG, PANEL_BG, SIDEBAR_W, STATUS_H,
+};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
-use tpt_nova_viz_core::{Aabb, DVec3, RgbaImage};
+use std::time::Duration;
+use tpt_nova_viz_core::{Aabb, DVec3, RgbaImage, VizResult};
 use tpt_nova_viz_export::ExportHandle;
+use tpt_nova_viz_gui::{open_file, open_folder, Input, Ui, UiState, GAP, ROW};
 use tpt_nova_viz_measure::{Measurement, MeasurementHistory, MeasurementKind, MeasurementUnit};
 use tpt_nova_viz_pointcloud::Octree;
-use tpt_nova_viz_render::{GpuRenderer, RenderTarget};
-use tpt_nova_viz_volume::{render_slice, Axis, GpuVolume, Volume};
-use winit::application::ApplicationHandler;
-use winit::dpi::LogicalSize;
-use winit::event::WindowEvent;
-use winit::event_loop::{ActiveEventLoop, EventLoop};
-use winit::window::{Window, WindowId};
+use tpt_nova_viz_soft::{composite_premultiplied_over, SoftRenderer};
+use tpt_nova_viz_volume::{render_slice, Axis, TransferFunction, Volume};
+use tpt_window::{
+    new_event_loop, ElementState, EventQueue, EventSink, ImeEvent, KeyCode, LogicalSize,
+    ModifiersState, MouseButton, MouseScrollDelta, PollStatus, Window, WindowBuilder, WindowEvent,
+    DEFAULT_CAPACITY,
+};
 
-/// Roboto (SIL OFL 1.1, licence in the annotate crate's assets). egui's own bundled fonts need the
-/// `default_fonts` feature, which is not used, so the viewer loads this one for all its text.
-const UI_FONT: &[u8] = include_bytes!("../../tpt-nova-viz-annotate/assets/Roboto-Variable.ttf");
-
-/// Font set for egui: Roboto for both proportional and monospace text.
-fn ui_fonts() -> egui::FontDefinitions {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "roboto".to_owned(),
-        Arc::new(egui::FontData::from_static(UI_FONT)),
-    );
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts
-            .families
-            .entry(family)
-            .or_default()
-            .insert(0, "roboto".to_owned());
-    }
-    fonts
-}
-
-/// Smallest viewport target edge, in pixels. The viewport is created at this size and resized
-/// to its panel on the first frame.
-const INITIAL_VIEWPORT_PX: u32 = 256;
+/// Padding inside the sidebar and the status line, in pixels.
+const PAD: u32 = 4;
+/// How long one loop turn waits for events before drawing the next frame.
+const FRAME_WAIT: Duration = Duration::from_millis(16);
+/// Pixels per wheel line, for trackpads that report pixels.
+const PIXELS_PER_LINE: f32 = 40.0;
 
 /// Opens the viewer window and runs until it is closed, or until `frame_limit` frames have been
 /// drawn when one is given.
 pub fn run(frame_limit: Option<u32>) -> Result<(), Box<dyn Error>> {
-    let event_loop = EventLoop::new()?;
-    let mut app = App {
-        frames_left: frame_limit,
-        gfx: None,
-        state: ViewerState::default(),
-        error: None,
-    };
-    event_loop.run_app(&mut app)?;
-    match app.error {
-        Some(err) => Err(err),
-        None => Ok(()),
+    let mut event_loop = new_event_loop().map_err(|e| e.to_string())?;
+    let window = WindowBuilder::new()
+        .with_title("tpt-nova-viz")
+        .with_inner_size(LogicalSize::new(1024.0, 640.0))
+        .build(&event_loop)
+        .map_err(|e| e.to_string())?;
+    let mut viewer = Viewer::new(phantom()?);
+    let mut queue = EventQueue::with_capacity(DEFAULT_CAPACITY);
+    let mut frames_left = frame_limit;
+    loop {
+        let status = event_loop.step(&mut EventSink::new(&mut queue), FRAME_WAIT);
+        let mut close = false;
+        for ev in queue.drain() {
+            if ev.event == WindowEvent::CloseRequested {
+                close = true;
+            } else {
+                viewer.on_event(&ev.event);
+            }
+        }
+        viewer.frame(&window)?;
+        if close || status == PollStatus::Exit {
+            break;
+        }
+        if let Some(left) = frames_left.as_mut() {
+            *left = left.saturating_sub(1);
+            if *left == 0 {
+                break;
+            }
+        }
     }
+    Ok(())
 }
 
-/// Runs a native file or folder dialog on a worker thread. The result arrives on the receiver;
-/// `None` inside means the user cancelled.
+/// Runs a native dialog on a worker thread. The result arrives on the receiver; `None` inside
+/// means the user cancelled.
 fn spawn_pick<F>(dialog: F) -> Receiver<Option<PathBuf>>
 where
     F: FnOnce() -> Option<PathBuf> + Send + 'static,
@@ -98,24 +104,38 @@ fn take_pick(slot: &mut Option<Receiver<Option<PathBuf>>>) -> Option<Option<Path
     }
 }
 
-/// Everything that exists once the window does: the GPU, the viewport target, and egui.
-struct Gfx {
-    window: Arc<Window>,
-    surface: wgpu::Surface<'static>,
-    config: wgpu::SurfaceConfiguration,
-    device: wgpu::Device,
-    queue: wgpu::Queue,
-    renderer: GpuRenderer,
-    target: RenderTarget,
-    /// The volume on the GPU: the phantom at start, or the last loaded series.
-    volume: GpuVolume,
-    /// The same volume on the CPU, normalised. An export uploads it again on its own device,
-    /// so it stays in memory for as long as the volume is shown.
+/// What the viewport image was drawn from. A change to any part of it draws the image again.
+#[derive(Clone, PartialEq)]
+struct ViewKey {
+    mode: ViewMode,
+    size: (u32, u32),
+    /// Volume settings: window, level and transfer function. Unused for points.
+    window: u32,
+    level: u32,
+    transfer: Option<TransferFunction>,
+    /// Point size, for points. Unused for the volume.
+    point_size: u32,
+    /// Generation of the volume or the point cloud shown, so a new file redraws.
+    generation: u64,
+}
+
+/// All viewer state that lives between frames.
+struct Viewer {
+    state: ViewerState,
+    ui_state: UiState,
+    /// Pointer and text for the current frame. Edge flags are cleared after each frame.
+    input: Input,
+    right_pressed: bool,
+    modifiers: ModifiersState,
+    /// Scroll position of the sidebar, in pixels, and its content height from the last frame.
+    sidebar_scroll: f32,
+    sidebar_content: f32,
+    /// The volume on the CPU, normalised. It stays in memory for as long as it is shown.
     volume_cpu: Arc<Volume>,
-    egui_ctx: egui::Context,
-    egui_state: egui_winit::State,
-    egui_renderer: egui_wgpu::Renderer,
-    texture_id: egui::TextureId,
+    volume_gen: u64,
+    /// A point cloud, with its octree and bounds, when one is loaded.
+    cloud: Option<(Arc<Octree>, Aabb)>,
+    cloud_gen: u64,
     /// A DICOM series being read on a worker thread, if one is running.
     loading: Option<PendingLoad>,
     /// An image being written on a worker thread, if one is running.
@@ -126,165 +146,433 @@ struct Gfx {
     cloud_browse: Option<Receiver<Option<PathBuf>>>,
     /// A point cloud being read and indexed on a worker thread, if one is running.
     cloud_loading: Option<PendingCloud>,
-    /// The loaded point cloud and its bounds, when one is shown.
-    cloud: Option<(Arc<Octree>, Aabb)>,
     /// Completed measurements, with undo and redo.
     history: MeasurementHistory,
     /// Points placed for the measurement in progress.
     pending: Vec<DVec3>,
-    /// Slice texture key: the axis, index, window and level it was drawn with.
+    /// Slice image key: the axis, index, window and level it was drawn with.
     slice_key: Option<(Axis, usize, u32, u32)>,
-    /// The slice image shown in the slice view.
-    slice_tex: Option<egui::TextureHandle>,
+    /// The slice image, at the volume's resolution, and where it was last drawn in the window.
+    slice_img: Option<RgbaImage>,
+    slice_rect: Option<[u32; 4]>,
+    /// The viewport image for the points or volume view, and the key it was drawn with.
+    view_img: Option<RgbaImage>,
+    view_key: Option<ViewKey>,
+    /// Size of the viewport in pixels, from the last frame.
+    viewport_px: (u32, u32),
 }
 
-impl Gfx {
-    fn new(event_loop: &ActiveEventLoop) -> Result<Self, Box<dyn Error>> {
-        let attributes = Window::default_attributes()
-            .with_title("tpt-nova-viz")
-            .with_inner_size(LogicalSize::new(1024.0, 640.0));
-        let window = Arc::new(event_loop.create_window(attributes)?);
-
-        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_with_display_handle(
-            Box::new(event_loop.owned_display_handle()),
-        ));
-        let surface = instance.create_surface(window.clone())?;
-        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-            power_preference: wgpu::PowerPreference::HighPerformance,
-            compatible_surface: Some(&surface),
-            force_fallback_adapter: false,
-            ..Default::default()
-        }))?;
-        let adapter_name = adapter.get_info().name;
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-                label: Some("tpt-nova-viz-ui"),
-                ..Default::default()
-            }))?;
-
-        let size = window.inner_size();
-        let caps = surface.get_capabilities(&adapter);
-        let format = caps
-            .formats
-            .iter()
-            .copied()
-            .find(|f| f.is_srgb())
-            .or_else(|| caps.formats.first().copied())
-            .ok_or("the surface reports no texture formats")?;
-        let config = wgpu::SurfaceConfiguration {
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
-            format,
-            width: size.width.max(1),
-            height: size.height.max(1),
-            present_mode: wgpu::PresentMode::Fifo,
-            desired_maximum_frame_latency: 2,
-            alpha_mode: caps.alpha_modes[0],
-            view_formats: vec![],
-            color_space: wgpu::SurfaceColorSpace::Auto,
-        };
-        surface.configure(&device, &config);
-
-        let mut renderer = GpuRenderer::from_device(device.clone(), queue.clone(), adapter_name);
-        let target = renderer.create_render_target(INITIAL_VIEWPORT_PX, INITIAL_VIEWPORT_PX)?;
-        let mut egui_renderer =
-            egui_wgpu::Renderer::new(&device, format, egui_wgpu::RendererOptions::default());
-        let texture_id = egui_renderer.register_native_texture(
-            &device,
-            target.color_view(),
-            wgpu::FilterMode::Linear,
-        );
-
-        let egui_ctx = egui::Context::default();
-        egui_ctx.set_fonts(ui_fonts());
-        let egui_state = egui_winit::State::new(
-            egui_ctx.clone(),
-            egui::ViewportId::ROOT,
-            event_loop,
-            Some(window.scale_factor() as f32),
-            event_loop.system_theme(),
-            None,
-        );
-
-        let phantom_volume = phantom()?;
-        let volume = tpt_nova_viz_volume::upload_volume(&mut renderer, &phantom_volume)?;
-
-        Ok(Self {
-            window,
-            surface,
-            config,
-            device,
-            queue,
-            renderer,
-            target,
-            volume,
-            volume_cpu: Arc::new(phantom_volume),
-            egui_ctx,
-            egui_state,
-            egui_renderer,
-            texture_id,
+impl Viewer {
+    fn new(volume: Volume) -> Self {
+        Self {
+            state: ViewerState::default(),
+            ui_state: UiState::default(),
+            input: Input::default(),
+            right_pressed: false,
+            modifiers: ModifiersState::empty(),
+            sidebar_scroll: 0.0,
+            sidebar_content: 0.0,
+            volume_cpu: Arc::new(volume),
+            volume_gen: 0,
+            cloud: None,
+            cloud_gen: 0,
             loading: None,
             export: None,
             browse: None,
             cloud_browse: None,
             cloud_loading: None,
-            cloud: None,
             history: MeasurementHistory::default(),
             pending: Vec::new(),
             slice_key: None,
-            slice_tex: None,
-        })
+            slice_img: None,
+            slice_rect: None,
+            view_img: None,
+            view_key: None,
+            viewport_px: (1, 1),
+        }
+    }
+
+    /// Records one window event as pointer or text input, or as a keyboard shortcut.
+    fn on_event(&mut self, event: &WindowEvent) {
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                self.input.pos = [position.x as f32, position.y as f32];
+            }
+            WindowEvent::MouseInput { state, button } => match (button, state) {
+                (MouseButton::Left, ElementState::Pressed) => {
+                    self.input.down = true;
+                    self.input.pressed = true;
+                }
+                (MouseButton::Left, ElementState::Released) => {
+                    self.input.down = false;
+                    self.input.released = true;
+                }
+                (MouseButton::Right, ElementState::Pressed) => self.right_pressed = true,
+                _ => {}
+            },
+            WindowEvent::MouseWheel { delta, .. } => match delta {
+                MouseScrollDelta::LineDelta { y, .. } => self.input.scroll += *y,
+                MouseScrollDelta::PixelDelta { y, .. } => {
+                    self.input.scroll += *y as f32 / PIXELS_PER_LINE
+                }
+            },
+            WindowEvent::ModifiersChanged(m) => self.modifiers = *m,
+            WindowEvent::KeyboardInput {
+                state: ElementState::Pressed,
+                key_code,
+                ..
+            } => self.on_key(*key_code),
+            WindowEvent::Ime(ImeEvent::Commit { text, .. }) => {
+                self.input.text.push_str(text.as_str())
+            }
+            _ => {}
+        }
+    }
+
+    /// The keyboard shortcuts. Letters go to a focused text field instead.
+    fn on_key(&mut self, key: KeyCode) {
+        if key == KeyCode::Backspace {
+            self.input.backspace = true;
+            return;
+        }
+        if self.ui_state.editing() {
+            return;
+        }
+        let ctrl = self.modifiers.control();
+        let shift = self.modifiers.shift();
+        match key {
+            KeyCode::V if !ctrl => self.state.mode = ViewMode::Volume,
+            KeyCode::P if !ctrl => self.state.mode = ViewMode::Points,
+            KeyCode::S if !ctrl => self.state.mode = ViewMode::Slice,
+            KeyCode::Z if ctrl && shift => self.state.redo_requested = true,
+            KeyCode::Z if ctrl => self.state.undo_requested = true,
+            KeyCode::Y if ctrl => self.state.redo_requested = true,
+            // `?` is Shift+Slash on most layouts.
+            KeyCode::Slash if shift => self.state.show_shortcuts = !self.state.show_shortcuts,
+            KeyCode::F1 => self.state.show_shortcuts = !self.state.show_shortcuts,
+            KeyCode::Escape => self.state.show_shortcuts = false,
+            _ => {}
+        }
+    }
+
+    /// Runs one frame: the requests from last frame's controls, then the drawing, then the
+    /// present. The edge flags of the input are cleared at the end.
+    fn frame(&mut self, window: &Window) -> Result<(), Box<dyn Error>> {
+        let size = window.size();
+        let (w, h) = (size.width.max(1), size.height.max(1));
+        let vw = w.saturating_sub(SIDEBAR_W).max(1);
+        let vh = h.saturating_sub(STATUS_H).max(1);
+        self.viewport_px = (vw, vh);
+
+        self.update_browse();
+        self.update_cloud();
+        self.update_slice();
+        self.state.volume_dims = Some(self.volume_cpu.dims);
+        self.state.volume_spacing_m = Some(self.volume_cpu.spacing.to_array());
+        self.update_load();
+        self.update_viewport(vw, vh);
+        self.update_export();
+        self.process_measure();
+        self.update_report();
+
+        let mut canvas = RgbaImage::new(w, h);
+        fill_rect(&mut canvas, 0, 0, w, h, CANVAS_BG);
+        self.draw_viewport(&mut canvas, vw, vh);
+        self.draw_sidebar(&mut canvas, h);
+        fill_rect(&mut canvas, SIDEBAR_W, h - STATUS_H, vw, STATUS_H, PANEL_BG);
+        {
+            let input = self.pointer_input(false, [0.0, 0.0]);
+            let mut ui = Ui::new(
+                &mut canvas,
+                input,
+                &mut self.ui_state,
+                [SIDEBAR_W + PAD, h - STATUS_H + GAP],
+                vw.saturating_sub(2 * PAD),
+            );
+            status_bar(&mut ui, &self.state);
+        }
+        if self.state.show_shortcuts {
+            let (x, y) = (SIDEBAR_W + 16, 16);
+            let rows = crate::ui::SHORTCUTS.len() as u32;
+            let box_h = rows * (ROW + GAP) + 2 * PAD;
+            fill_rect(&mut canvas, x, y, 420, box_h, PANEL_BG);
+            let input = self.pointer_input(false, [0.0, 0.0]);
+            let mut ui = Ui::new(
+                &mut canvas,
+                input,
+                &mut self.ui_state,
+                [x + PAD, y + PAD],
+                412,
+            );
+            shortcut_overlay(&mut ui);
+        }
+        self.slice_pointer();
+
+        tpt_nova_viz_window::present(window, &canvas).map_err(|e| e.to_string())?;
+        self.end_frame_input();
+        Ok(())
+    }
+
+    /// The input the widgets see this frame. `inside` is false when the pointer is over another
+    /// area, so the widgets there cannot be hit; `offset` moves the pointer into their image.
+    fn pointer_input(&self, inside: bool, offset: [f32; 2]) -> Input {
+        let mut input = self.input.clone();
+        input.pos = if inside {
+            [self.input.pos[0] - offset[0], self.input.pos[1] - offset[1]]
+        } else {
+            [-1.0, -1.0]
+        };
+        if !inside {
+            input.scroll = 0.0;
+        }
+        input
+    }
+
+    /// Clears the per-frame parts of the input.
+    fn end_frame_input(&mut self) {
+        self.input.pressed = false;
+        self.input.released = false;
+        self.input.scroll = 0.0;
+        self.input.text.clear();
+        self.input.backspace = false;
+        self.right_pressed = false;
+    }
+
+    /// Draws the controls into their own image, scrolled, then copies the visible part into the
+    /// canvas. Widgets see the pointer in the scrolled image's coordinates.
+    fn draw_sidebar(&mut self, canvas: &mut RgbaImage, h: u32) {
+        let visible = h.saturating_sub(STATUS_H);
+        let pointer = self.input.pos;
+        let inside = pointer[0] >= 0.0
+            && pointer[0] < SIDEBAR_W as f32
+            && pointer[1] >= 0.0
+            && pointer[1] < visible as f32;
+        if inside && self.input.scroll != 0.0 {
+            self.sidebar_scroll -= self.input.scroll * (ROW + GAP) as f32;
+        }
+        let max_scroll = (self.sidebar_content + 2.0 * GAP as f32 - visible as f32).max(0.0);
+        self.sidebar_scroll = self.sidebar_scroll.clamp(0.0, max_scroll);
+
+        // Tall enough for the content seen last frame, so nothing is cut off after a resize.
+        let scratch_h = visible.max(self.sidebar_content as u32 + 2 * GAP + ROW);
+        let mut scratch = RgbaImage::new(SIDEBAR_W, scratch_h);
+        fill_rect(&mut scratch, 0, 0, SIDEBAR_W, scratch_h, PANEL_BG);
+        let offset = [0.0, -self.sidebar_scroll];
+        let input = self.pointer_input(inside, offset);
+        {
+            let mut ui = Ui::new(
+                &mut scratch,
+                input,
+                &mut self.ui_state,
+                [PAD, PAD],
+                SIDEBAR_W - 2 * PAD,
+            );
+            sidebar(&mut ui, &mut self.state);
+            self.sidebar_content = ui.bottom() as f32;
+        }
+
+        let top = self.sidebar_scroll as u32;
+        let copy_w = SIDEBAR_W.min(canvas.width) as usize;
+        let scratch_row = SIDEBAR_W as usize * 4;
+        let canvas_row = canvas.width as usize * 4;
+        for y in 0..visible.min(canvas.height) {
+            let sy = y + top;
+            if sy >= scratch_h {
+                break;
+            }
+            let src = sy as usize * scratch_row;
+            let dst = y as usize * canvas_row;
+            canvas.pixels[dst..dst + copy_w * 4]
+                .copy_from_slice(&scratch.pixels[src..src + copy_w * 4]);
+        }
+    }
+
+    /// Copies the viewport image, or the slice, into the canvas beside the controls.
+    fn draw_viewport(&mut self, canvas: &mut RgbaImage, vw: u32, vh: u32) {
+        if self.state.mode == ViewMode::Slice {
+            self.draw_slice(canvas, vw, vh);
+            return;
+        }
+        self.slice_rect = None;
+        let Some(img) = &self.view_img else { return };
+        for y in 0..vh.min(img.height) {
+            for x in 0..vw.min(img.width) {
+                canvas.set(SIDEBAR_W + x, y, img.get(x, y));
+            }
+        }
+    }
+
+    /// Draws the slice image scaled to fit the viewport, keeping its aspect ratio, and records
+    /// where it went so clicks can be mapped back to the slice.
+    fn draw_slice(&mut self, canvas: &mut RgbaImage, vw: u32, vh: u32) {
+        self.slice_rect = None;
+        let Some(img) = &self.slice_img else { return };
+        let scale = (vw as f32 / img.width as f32).min(vh as f32 / img.height as f32);
+        let dw = ((img.width as f32 * scale).floor() as u32).clamp(1, vw);
+        let dh = ((img.height as f32 * scale).floor() as u32).clamp(1, vh);
+        let ox = SIDEBAR_W + (vw - dw) / 2;
+        let oy = (vh - dh) / 2;
+        for y in 0..dh {
+            let sy = ((y as f32 / scale) as u32).min(img.height - 1);
+            for x in 0..dw {
+                let sx = ((x as f32 / scale) as u32).min(img.width - 1);
+                canvas.set(ox + x, oy + y, img.get(sx, sy));
+            }
+        }
+        self.slice_rect = Some([ox, oy, dw, dh]);
+    }
+
+    /// Turns the pointer over the slice into a click for the measurement, and a right click into
+    /// a request to drop the first point.
+    fn slice_pointer(&mut self) {
+        let Some([x, y, w, h]) = self.slice_rect else {
+            return;
+        };
+        let p = self.input.pos;
+        let inside =
+            p[0] >= x as f32 && p[0] < (x + w) as f32 && p[1] >= y as f32 && p[1] < (y + h) as f32;
+        if !inside {
+            return;
+        }
+        if self.input.pressed {
+            self.state.slice_click =
+                Some([(p[0] - x as f32) / w as f32, (p[1] - y as f32) / h as f32]);
+        }
+        if self.right_pressed {
+            self.state.measure_cancel = true;
+        }
+    }
+
+    /// Draws the points or volume view for a viewport of `vw` by `vh` pixels, when the settings
+    /// it was drawn from changed. The slice view has its own image.
+    fn update_viewport(&mut self, vw: u32, vh: u32) {
+        if self.state.mode == ViewMode::Slice {
+            return;
+        }
+        let state = &self.state;
+        let volume_view = state.mode == ViewMode::Volume;
+        let key = ViewKey {
+            mode: state.mode,
+            size: (vw, vh),
+            window: if volume_view {
+                state.window.to_bits()
+            } else {
+                0
+            },
+            level: if volume_view {
+                state.level.to_bits()
+            } else {
+                0
+            },
+            transfer: volume_view.then(|| state.transfer.clone()),
+            point_size: if volume_view {
+                0
+            } else {
+                state.point_size.to_bits()
+            },
+            generation: if volume_view {
+                self.volume_gen
+            } else {
+                self.cloud_gen
+            },
+        };
+        if self.view_key.as_ref() == Some(&key) && self.view_img.is_some() {
+            return;
+        }
+        match self.render_viewport(vw, vh) {
+            Ok(img) => self.view_img = Some(img),
+            Err(err) => {
+                self.view_img = None;
+                self.state.status = format!("Drawing failed: {err}");
+            }
+        }
+        self.view_key = Some(key);
+    }
+
+    fn render_viewport(&mut self, vw: u32, vh: u32) -> VizResult<RgbaImage> {
+        match self.state.mode {
+            ViewMode::Volume => {
+                let content =
+                    ExportContent::Volume(Arc::clone(&self.volume_cpu), self.state.clone());
+                let volume = render_content(&content, vw, vh)?;
+                // The volume is premultiplied, so it goes over the background to give an opaque image.
+                let mut base = RgbaImage::new(vw, vh);
+                fill_rect(&mut base, 0, 0, vw, vh, CANVAS_BG);
+                composite_premultiplied_over(&mut base, &volume)?;
+                Ok(base)
+            }
+            ViewMode::Points => match &self.cloud {
+                Some((octree, bounds)) => {
+                    let view = camera_for_bounds(bounds, vw, vh);
+                    let (scene, stats) = cloud_scene(
+                        octree,
+                        &view,
+                        bounds.center(),
+                        self.state.point_size,
+                        CLOUD_POINT_BUDGET,
+                    );
+                    self.state.cloud_stats = Some(stats);
+                    SoftRenderer::new().render(&scene, &view, vw, vh)
+                }
+                None => {
+                    self.state.cloud_stats = None;
+                    SoftRenderer::new().render(
+                        &demo_scene(self.state.point_size),
+                        &camera(vw, vh),
+                        vw,
+                        vh,
+                    )
+                }
+            },
+            ViewMode::Slice => unreachable!("the slice view has its own image"),
+        }
     }
 
     /// Opens the folder dialog when the Browse button was pressed, and takes its choice. The
     /// dialog runs on a worker thread, so the frame keeps drawing while it is open.
-    fn update_browse(&mut self, state: &mut ViewerState) {
-        if state.browse_requested {
-            state.browse_requested = false;
+    fn update_browse(&mut self) {
+        if self.state.browse_requested {
+            self.state.browse_requested = false;
             if self.browse.is_none() {
-                let start = state.dicom_path.trim().to_owned();
+                let start = self.state.dicom_path.trim().to_owned();
                 self.browse = Some(spawn_pick(move || {
-                    let mut dialog = rfd::FileDialog::new().set_title("Choose a DICOM folder");
-                    if !start.is_empty() {
-                        dialog = dialog.set_directory(&start);
-                    }
-                    dialog.pick_folder()
+                    open_folder("Choose a DICOM folder", Some(Path::new(&start)))
                 }));
             }
         }
         if let Some(Some(folder)) = take_pick(&mut self.browse) {
-            state.dicom_path = folder.display().to_string();
-            state.status = "Folder chosen; press Load".into();
+            self.state.dicom_path = folder.display().to_string();
+            self.state.status = "Folder chosen; press Load".into();
         }
     }
 
     /// Point cloud file dialog, reading of the chosen file, and the octree when it is ready.
-    fn update_cloud(&mut self, state: &mut ViewerState) {
-        if state.cloud_browse_requested {
-            state.cloud_browse_requested = false;
+    fn update_cloud(&mut self) {
+        if self.state.cloud_browse_requested {
+            self.state.cloud_browse_requested = false;
             if self.cloud_browse.is_none() {
-                let start = state.cloud_path.trim().to_owned();
+                let start = self.state.cloud_path.trim().to_owned();
                 self.cloud_browse = Some(spawn_pick(move || {
-                    let mut dialog = rfd::FileDialog::new()
-                        .set_title("Choose a point cloud")
-                        .add_filter("Point clouds", &["las", "pts", "xyz", "e57"]);
-                    if let Some(dir) = Path::new(&start).parent().filter(|d| d.is_dir()) {
-                        dialog = dialog.set_directory(dir);
-                    }
-                    dialog.pick_file()
+                    let dir = Path::new(&start).parent().map(Path::to_path_buf);
+                    open_file(
+                        "Choose a point cloud",
+                        &["las", "pts", "xyz", "e57"],
+                        dir.as_deref(),
+                    )
                 }));
             }
         }
         if let Some(Some(file)) = take_pick(&mut self.cloud_browse) {
-            state.cloud_path = file.display().to_string();
-            state.status = "Point cloud chosen; press Load".into();
+            self.state.cloud_path = file.display().to_string();
+            self.state.status = "Point cloud chosen; press Load".into();
         }
-        if state.cloud_requested {
-            state.cloud_requested = false;
+        if self.state.cloud_requested {
+            self.state.cloud_requested = false;
             if self.cloud_loading.is_some() {
-                state.status = "A point cloud is already loading".into();
+                self.state.status = "A point cloud is already loading".into();
             } else {
-                state.status = format!("Loading {} ...", state.cloud_path.trim());
-                self.cloud_loading = Some(PendingCloud::spawn(&state.cloud_path));
+                self.state.status = format!("Loading {} ...", self.state.cloud_path.trim());
+                self.cloud_loading = Some(PendingCloud::spawn(&self.state.cloud_path));
             }
         }
         let finished = self.cloud_loading.as_ref().and_then(PendingCloud::poll);
@@ -295,30 +583,32 @@ impl Gfx {
         match result {
             Ok(octree) => {
                 let bounds = Aabb::from_points(octree.points().iter().map(|p| p.position));
-                state.status = format!("Loaded {} points", octree.points().len());
+                self.state.status = format!("Loaded {} points", octree.points().len());
                 self.cloud = Some((Arc::new(octree), bounds));
-                state.mode = ViewMode::Points;
+                self.cloud_gen += 1;
+                self.state.mode = ViewMode::Points;
             }
-            Err(err) => state.status = format!("Point cloud load failed: {err}"),
+            Err(err) => self.state.status = format!("Point cloud load failed: {err}"),
         }
     }
 
-    /// Keeps the slice index inside the volume, and redraws the slice texture when the slice,
+    /// Keeps the slice index inside the volume, and redraws the slice image when the slice,
     /// axis, window or level changed. The volume's slice count feeds the slider.
-    fn update_slice(&mut self, state: &mut ViewerState) {
-        let count = slice_count(self.volume_cpu.dims, state.slice_axis);
-        state.slice_count = count;
-        state.slice_index = state.slice_index.min(count.saturating_sub(1));
-        if state.mode != ViewMode::Slice {
+    fn update_slice(&mut self) {
+        let count = slice_count(self.volume_cpu.dims, self.state.slice_axis);
+        self.state.slice_count = count;
+        self.state.slice_index = self.state.slice_index.min(count.saturating_sub(1));
+        if self.state.mode != ViewMode::Slice {
             return;
         }
+        let state = &self.state;
         let key = (
             state.slice_axis,
             state.slice_index,
             state.window.to_bits(),
             state.level.to_bits(),
         );
-        if self.slice_key == Some(key) && self.slice_tex.is_some() {
+        if self.slice_key == Some(key) && self.slice_img.is_some() {
             return;
         }
         let img = render_slice(
@@ -328,21 +618,16 @@ impl Gfx {
             state.window,
             state.level,
         );
-        let size = [img.width as usize, img.height as usize];
-        let color = egui::ColorImage::from_rgba_unmultiplied(size, &img.pixels);
-        self.slice_tex = Some(self.egui_ctx.load_texture(
-            "tpt-nova-viz-slice",
-            color,
-            egui::TextureOptions::NEAREST,
-        ));
-        state.slice_px = Some(size);
+        self.state.slice_px = Some([img.width as usize, img.height as usize]);
+        self.slice_img = Some(img);
         self.slice_key = Some(key);
     }
 
     /// Applies this frame's measurement input: a click places a point, two points make a
     /// distance, a right click drops the pending point, and undo and redo move through the
     /// history. The panel's lines are rebuilt from the history each frame.
-    fn process_measure(&mut self, state: &mut ViewerState) {
+    fn process_measure(&mut self) {
+        let state = &mut self.state;
         if state.measure_cancel {
             state.measure_cancel = false;
             self.pending.clear();
@@ -404,39 +689,44 @@ impl Gfx {
 
     /// Writes the measurement report when Save report was pressed. The slice is drawn again at
     /// the viewer's current axis, index, window and level.
-    fn update_report(&mut self, state: &mut ViewerState) {
-        if !state.report_requested {
+    fn update_report(&mut self) {
+        if !self.state.report_requested {
             return;
         }
-        state.report_requested = false;
-        let path = PathBuf::from(state.report_path.trim());
-        let index = state
+        self.state.report_requested = false;
+        let path = PathBuf::from(self.state.report_path.trim());
+        let index = self
+            .state
             .slice_index
-            .min(slice_count(self.volume_cpu.dims, state.slice_axis).saturating_sub(1));
+            .min(slice_count(self.volume_cpu.dims, self.state.slice_axis).saturating_sub(1));
         let slice: RgbaImage = render_slice(
             &self.volume_cpu,
-            state.slice_axis,
+            self.state.slice_axis,
             index,
-            state.window,
-            state.level,
+            self.state.window,
+            self.state.level,
         );
-        state.status = match write_report(&path, &slice, "Measurement report", &state.measure_lines)
-        {
+        self.state.status = match write_report(
+            &path,
+            &slice,
+            "Measurement report",
+            &self.state.measure_lines,
+        ) {
             Ok(()) => format!("Saved report {}", path.display()),
             Err(err) => format!("Report failed: {err}"),
         };
     }
 
     /// Starts a background read when the Load button was pressed, and takes the result of a
-    /// finished read. The read itself runs on a worker thread; only the GPU upload happens here.
-    fn update_load(&mut self, state: &mut ViewerState) {
-        if state.load_requested {
-            state.load_requested = false;
+    /// finished read. The read itself runs on a worker thread.
+    fn update_load(&mut self) {
+        if self.state.load_requested {
+            self.state.load_requested = false;
             if self.loading.is_some() {
-                state.status = "A load is already running".into();
+                self.state.status = "A load is already running".into();
             } else {
-                state.status = format!("Loading {} ...", state.dicom_path.trim());
-                self.loading = Some(PendingLoad::spawn(&state.dicom_path));
+                self.state.status = format!("Loading {} ...", self.state.dicom_path.trim());
+                self.loading = Some(PendingLoad::spawn(&self.state.dicom_path));
             }
         }
         let finished = self.loading.as_ref().and_then(PendingLoad::poll);
@@ -444,42 +734,41 @@ impl Gfx {
             return;
         };
         self.loading = None;
-        state.status = match result {
-            Ok(volume) => match tpt_nova_viz_volume::upload_volume(&mut self.renderer, &volume) {
-                Ok(uploaded) => {
-                    self.volume = uploaded;
-                    // The slice texture was drawn from the old volume.
-                    self.slice_key = None;
-                    let [nx, ny, nz] = volume.dims;
-                    self.volume_cpu = Arc::new(volume);
-                    format!("Loaded {nx} x {ny} x {nz} voxels")
-                }
-                Err(err) => format!("Load failed: {err}"),
-            },
+        self.state.status = match result {
+            Ok(volume) => {
+                let [nx, ny, nz] = volume.dims;
+                self.volume_cpu = Arc::new(volume);
+                self.volume_gen += 1;
+                // The slice image was drawn from the old volume.
+                self.slice_key = None;
+                format!("Loaded {nx} x {ny} x {nz} voxels")
+            }
             Err(err) => format!("Load failed: {err}"),
         };
     }
 
-    /// Starts an export when Export was pressed, and reports the result when it is written.
-    fn update_export(&mut self, state: &mut ViewerState) {
-        if state.export_requested {
-            state.export_requested = false;
+    /// Starts an export when Export was pressed, and reports the result when it is written. The
+    /// export is drawn at the viewport size times the scale, on a worker thread.
+    fn update_export(&mut self) {
+        if self.state.export_requested {
+            self.state.export_requested = false;
             if self.export.is_some() {
-                state.status = "An export is already running".into();
+                self.state.status = "An export is already running".into();
             } else {
-                let content = ExportContent::for_view(state, &self.volume_cpu, self.cloud.as_ref());
-                let scale = state.export_scale.max(1);
-                let width = self.target.width() * scale;
-                let height = self.target.height() * scale;
-                match start_export(content, width, height, &state.export_path) {
+                let content =
+                    ExportContent::for_view(&self.state, &self.volume_cpu, self.cloud.as_ref());
+                let scale = self.state.export_scale.max(1);
+                let width = self.viewport_px.0 * scale;
+                let height = self.viewport_px.1 * scale;
+                match start_export(content, width, height, &self.state.export_path) {
                     Ok(handle) => {
                         self.export = Some(handle);
-                        state.status = format!(
+                        self.state.status = format!(
                             "Exporting {width} x {height} to {} ...",
-                            state.export_path.trim()
+                            self.state.export_path.trim()
                         );
                     }
-                    Err(err) => state.status = format!("Export failed: {err}"),
+                    Err(err) => self.state.status = format!("Export failed: {err}"),
                 }
             }
         }
@@ -488,228 +777,66 @@ impl Gfx {
             return;
         };
         self.export = None;
-        state.status = match result {
+        self.state.status = match result {
             Ok(path) => format!("Saved {}", path.display()),
             Err(err) => format!("Export failed: {err}"),
         };
     }
+}
 
-    fn resize(&mut self, width: u32, height: u32) {
-        if width == 0 || height == 0 {
-            return;
-        }
-        self.config.width = width;
-        self.config.height = height;
-        self.surface.configure(&self.device, &self.config);
-    }
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    /// Runs one egui frame, draws the viewport, and presents. A frame whose surface texture
-    /// cannot be acquired (timeout, occlusion) is skipped.
-    fn draw(&mut self, state: &mut ViewerState) -> Result<(), Box<dyn Error>> {
-        let frame = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(f)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(f) => f,
-            wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                self.surface.configure(&self.device, &self.config);
-                return Ok(());
-            }
-            wgpu::CurrentSurfaceTexture::Timeout
-            | wgpu::CurrentSurfaceTexture::Occluded
-            | wgpu::CurrentSurfaceTexture::Validation => return Ok(()),
+    #[test]
+    fn letters_switch_the_view_unless_a_field_has_focus() {
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.on_key(KeyCode::P);
+        assert_eq!(viewer.state.mode, ViewMode::Points);
+        viewer.on_key(KeyCode::S);
+        assert_eq!(viewer.state.mode, ViewMode::Slice);
+        viewer.ui_state = {
+            let mut st = UiState::default();
+            let mut img = RgbaImage::new(SIDEBAR_W, 64);
+            let click = Input {
+                pos: [10.0, 8.0],
+                pressed: true,
+                down: true,
+                ..Default::default()
+            };
+            let mut text = String::new();
+            Ui::new(&mut img, click, &mut st, [0, 0], 100).text_field("path", &mut text);
+            st
         };
-
-        self.update_browse(state);
-        self.update_cloud(state);
-        self.update_slice(state);
-        state.volume_dims = Some(self.volume_cpu.dims);
-        state.volume_spacing_m = Some(self.volume_cpu.spacing.to_array());
-
-        let slice_id = self.slice_tex.as_ref().map(|t| t.id());
-        let raw_input = self.egui_state.take_egui_input(&self.window);
-        let mut viewport_points = egui::Vec2::ZERO;
-        let output = self.egui_ctx.run_ui(raw_input, |ui| {
-            viewport_points = viewer_ui(ui, state, Some(self.texture_id), slice_id);
-        });
-        let egui::FullOutput {
-            platform_output,
-            mut textures_delta,
-            shapes,
-            pixels_per_point,
-            ..
-        } = output;
-        self.egui_state
-            .handle_platform_output(&self.window, platform_output);
-
-        // The viewport target follows its panel, in device pixels. Egui samples the target by
-        // id, so re-registering the new view keeps the same texture id.
-        let vw = (viewport_points.x * pixels_per_point).round().max(1.0) as u32;
-        let vh = (viewport_points.y * pixels_per_point).round().max(1.0) as u32;
-        if vw != self.target.width() || vh != self.target.height() {
-            self.target = self.renderer.create_render_target(vw, vh)?;
-            self.egui_renderer.update_egui_texture_from_wgpu_texture(
-                &self.device,
-                self.target.color_view(),
-                wgpu::FilterMode::Linear,
-                self.texture_id,
-            );
-        }
-        self.update_load(state);
-        match state.mode {
-            ViewMode::Points => match &self.cloud {
-                Some((octree, bounds)) => {
-                    let view = camera_for_bounds(bounds, vw, vh);
-                    let (scene, stats) = cloud_scene(
-                        octree,
-                        &view,
-                        bounds.center(),
-                        state.point_size,
-                        CLOUD_POINT_BUDGET,
-                    );
-                    state.cloud_stats = Some(stats);
-                    self.renderer.render_into(&self.target, &scene, &[], &view);
-                }
-                None => {
-                    state.cloud_stats = None;
-                    self.renderer.render_into(
-                        &self.target,
-                        &demo_scene(state.point_size),
-                        &[],
-                        &camera(vw, vh),
-                    );
-                }
-            },
-            ViewMode::Volume => tpt_nova_viz_volume::render_dvr_uploaded_into(
-                &mut self.renderer,
-                &self.target,
-                &self.volume,
-                &state.transfer,
-                &volume_camera(),
-                &volume_options(state),
-            )?,
-            // The slice view shows the slice texture directly, so there is nothing to draw here.
-            ViewMode::Slice => {}
-        }
-        self.update_export(state);
-        self.process_measure(state);
-        self.update_report(state);
-
-        for (id, deltas) in &textures_delta.set {
-            for delta in deltas {
-                self.egui_renderer
-                    .update_texture(&self.device, &self.queue, *id, delta);
-            }
-        }
-        let primitives = self.egui_ctx.tessellate(shapes, pixels_per_point);
-        let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [self.config.width, self.config.height],
-            pixels_per_point,
-        };
-
-        let view = frame
-            .texture
-            .create_view(&wgpu::TextureViewDescriptor::default());
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("ui-encoder"),
-            });
-        let extra_commands = self.egui_renderer.update_buffers(
-            &self.device,
-            &self.queue,
-            &mut encoder,
-            &primitives,
-            &screen,
+        viewer.on_key(KeyCode::V);
+        assert_eq!(
+            viewer.state.mode,
+            ViewMode::Slice,
+            "typing goes to the field"
         );
-        {
-            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ui-pass"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color {
-                            r: 0.05,
-                            g: 0.05,
-                            b: 0.07,
-                            a: 1.0,
-                        }),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                occlusion_query_set: None,
-                timestamp_writes: None,
-                multiview_mask: None,
-            });
-            let mut pass = pass.forget_lifetime();
-            self.egui_renderer.render(&mut pass, &primitives, &screen);
-        }
-        self.queue
-            .submit(extra_commands.into_iter().chain(Some(encoder.finish())));
-        self.queue.present(frame);
-
-        for id in &textures_delta.free {
-            self.egui_renderer.free_texture(id);
-        }
-        // Egui panics when a non-empty delta is dropped, so mark this frame's delta as handled.
-        textures_delta.clear();
-        Ok(())
-    }
-}
-
-struct App {
-    frames_left: Option<u32>,
-    gfx: Option<Gfx>,
-    state: ViewerState,
-    error: Option<Box<dyn Error>>,
-}
-
-impl ApplicationHandler for App {
-    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
-        if self.gfx.is_some() {
-            return;
-        }
-        match Gfx::new(event_loop) {
-            Ok(gfx) => self.gfx = Some(gfx),
-            Err(err) => {
-                self.error = Some(err);
-                event_loop.exit();
-            }
-        }
     }
 
-    fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
-        let Some(gfx) = self.gfx.as_mut() else {
-            return;
-        };
-        let response = gfx.egui_state.on_window_event(&gfx.window, &event);
-        if response.repaint {
-            gfx.window.request_redraw();
-        }
-        match event {
-            WindowEvent::CloseRequested => event_loop.exit(),
-            WindowEvent::Resized(size) => gfx.resize(size.width, size.height),
-            WindowEvent::RedrawRequested => {
-                if let Err(err) = gfx.draw(&mut self.state) {
-                    self.error = Some(err);
-                    event_loop.exit();
-                    return;
-                }
-                if let Some(left) = self.frames_left.as_mut() {
-                    *left = left.saturating_sub(1);
-                    if *left == 0 {
-                        event_loop.exit();
-                    }
-                }
-            }
-            _ => {}
-        }
+    #[test]
+    fn undo_and_redo_keys_follow_the_control_modifier() {
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.on_key(KeyCode::Z);
+        assert!(!viewer.state.undo_requested, "Z alone does nothing");
+        viewer.modifiers = ModifiersState::new(false, true, false, false);
+        viewer.on_key(KeyCode::Z);
+        assert!(viewer.state.undo_requested);
+        viewer.modifiers = ModifiersState::new(true, true, false, false);
+        viewer.on_key(KeyCode::Z);
+        assert!(viewer.state.redo_requested, "Ctrl+Shift+Z redoes");
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        if let Some(gfx) = &self.gfx {
-            gfx.window.request_redraw();
-        }
+    #[test]
+    fn a_slice_click_maps_to_the_normalised_position_in_the_image() {
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.state.mode = ViewMode::Slice;
+        viewer.slice_rect = Some([220, 0, 100, 50]);
+        viewer.input.pos = [270.0, 25.0];
+        viewer.input.pressed = true;
+        viewer.slice_pointer();
+        assert_eq!(viewer.state.slice_click, Some([0.5, 0.5]));
     }
 }

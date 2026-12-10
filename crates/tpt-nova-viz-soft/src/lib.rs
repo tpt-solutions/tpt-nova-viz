@@ -2,10 +2,10 @@
 //! CPU software renderer for tpt-nova-viz.
 //!
 //! [`SoftRenderer`] draws a [`Scene`] of points, one-pixel lines, depth-tested triangles, screen
-//! triangles and text glyphs into an [`RgbaImage`] on the CPU. It replaces the wgpu renderer in
-//! `tpt-nova-viz-render`, so it has no GPU driver, no shader compiler and no unsafe code.
+//! triangles and text glyphs into an [`RgbaImage`] on the CPU. It replaced the wgpu renderer
+//! (removed in M7), so it has no GPU driver, no shader compiler and no unsafe code.
 //!
-//! Conventions (the same as the GPU renderer, which it is tested against):
+//! Conventions (the same as the GPU renderer had, when it was tested against this one):
 //! - Positions are world-space `DVec3`. Projection runs in `f64`, so large scenes keep precision.
 //! - The projection in [`ViewParams`] uses GL depth (-1..1). It is remapped to 0..1, with 0 the
 //!   near plane and 1 the far plane. The nearer surface wins the depth test.

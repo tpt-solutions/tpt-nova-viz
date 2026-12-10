@@ -71,23 +71,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test --workspace
 
-  # Hosted runners have no GPU, so GPU tests skip unless a software Vulkan driver is present.
-  # Mesa lavapipe is that driver. TPT_GPU_REQUIRED=1 turns a missing adapter into a failure,
-  # so this job cannot pass by skipping.
-  gpu-test:
-    runs-on: ubuntu-latest
-    env:
-      TPT_GPU_REQUIRED: "1"
-      WGPU_BACKEND: vulkan
-    steps:
-      - uses: actions/checkout@v7
-      - name: Install Mesa lavapipe (software Vulkan)
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y mesa-vulkan-drivers libvulkan1
-      - uses: dtolnay/rust-toolchain@stable
-      - run: cargo test --workspace
-
   nextest:
     runs-on: ubuntu-latest
     steps:
