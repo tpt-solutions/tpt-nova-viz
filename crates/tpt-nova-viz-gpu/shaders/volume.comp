@@ -21,14 +21,17 @@ layout(set = 0, binding = 0) uniform Params {
     vec4 screen;   // x: width, y: height, z: aspect, w: 1 when the clip plane is active
 } p;
 
-layout(std430, set = 0, binding = 1) readonly buffer Volume { float vox[]; };
+// The volume is a 3D image. It is read with texelFetch and interpolated here, not by the hardware
+// filter: the filter's weights are quantised to a few bits, which drifts from the CPU result by
+// several 8-bit steps once a ray takes many samples.
+layout(set = 0, binding = 1) uniform sampler3D vol;
 layout(std430, set = 0, binding = 2) readonly buffer Lut { vec4 lut[]; };
 layout(std430, set = 0, binding = 3) writeonly buffer Out { vec4 pix[]; };
 
 const uint MAX_STEPS = 65536u;
 
-float texel(int x, int y, int z) {
-    return vox[uint(x) + p.dims.x * (uint(y) + p.dims.y * uint(z))];
+float texel(ivec3 i) {
+    return texelFetch(vol, i, 0).r;
 }
 
 // Returns (value, valid). Trilinear, valid within half a voxel of the grid, as on the CPU.
@@ -41,14 +44,12 @@ vec2 sample_grid(vec3 pos) {
     vec3 c = clamp(local, vec3(0.0), max_idx);
     vec3 i0 = floor(c);
     vec3 f = c - i0;
-    int x0 = int(i0.x), y0 = int(i0.y), z0 = int(i0.z);
-    int x1 = min(x0 + 1, int(max_idx.x));
-    int y1 = min(y0 + 1, int(max_idx.y));
-    int z1 = min(z0 + 1, int(max_idx.z));
-    float c00 = mix(texel(x0, y0, z0), texel(x1, y0, z0), f.x);
-    float c10 = mix(texel(x0, y1, z0), texel(x1, y1, z0), f.x);
-    float c01 = mix(texel(x0, y0, z1), texel(x1, y0, z1), f.x);
-    float c11 = mix(texel(x0, y1, z1), texel(x1, y1, z1), f.x);
+    ivec3 a = ivec3(i0);
+    ivec3 b = min(a + 1, ivec3(max_idx));
+    float c00 = mix(texel(ivec3(a.x, a.y, a.z)), texel(ivec3(b.x, a.y, a.z)), f.x);
+    float c10 = mix(texel(ivec3(a.x, b.y, a.z)), texel(ivec3(b.x, b.y, a.z)), f.x);
+    float c01 = mix(texel(ivec3(a.x, a.y, b.z)), texel(ivec3(b.x, a.y, b.z)), f.x);
+    float c11 = mix(texel(ivec3(a.x, b.y, b.z)), texel(ivec3(b.x, b.y, b.z)), f.x);
     float c0 = mix(c00, c10, f.y);
     float c1 = mix(c01, c11, f.y);
     return vec2(mix(c0, c1, f.z), 1.0);

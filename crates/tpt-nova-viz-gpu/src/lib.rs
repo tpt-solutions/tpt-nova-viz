@@ -3,8 +3,13 @@
 //! raycaster in `tpt-nova-viz-soft` and must produce the same pixels, within one 8-bit step.
 //!
 //! The Vulkan loader is opened at run time, so the crate builds without a GPU. [`GpuContext::new`]
-//! returns `VizError::Unsupported` when there is no loader or no device with a compute queue.
-//! The kernel is `shaders/volume.comp`, and `shaders/volume.comp.spv` is the checked-in build.
+//! returns `VizError::Unsupported` when there is no loader, or no device with a compute queue
+//! that can sample 3D `R32_SFLOAT` images.
+//!
+//! The volume is stored as a 3D image in device-local memory. The kernel reads it with
+//! `texelFetch` and interpolates trilinearly itself, because the hardware filter's weights are
+//! too coarse to match the CPU exactly. The kernel is `shaders/volume.comp`, and
+//! `shaders/volume.comp.spv` is the checked-in build.
 //! Recompile it with the command at the top of that file when the GLSL changes.
 use ash::{vk, Device, Entry, Instance};
 use std::ffi::CStr;
@@ -17,6 +22,17 @@ const SPIRV: &[u8] = include_bytes!("../shaders/volume.comp.spv");
 const LOCAL: u32 = 8;
 /// Size of the uniform block: ten vec4s.
 const PARAMS_BYTES: usize = 10 * 16;
+const HOST: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
+    vk::MemoryPropertyFlags::HOST_VISIBLE.as_raw()
+        | vk::MemoryPropertyFlags::HOST_COHERENT.as_raw(),
+);
+const COLOR_RANGE: vk::ImageSubresourceRange = vk::ImageSubresourceRange {
+    aspect_mask: vk::ImageAspectFlags::COLOR,
+    base_mip_level: 0,
+    level_count: 1,
+    base_array_layer: 0,
+    layer_count: 1,
+};
 
 /// A Vulkan device with the volume pipeline built on it.
 pub struct GpuContext {
@@ -25,6 +41,8 @@ pub struct GpuContext {
     device: Device,
     queue: vk::Queue,
     memory: vk::PhysicalDeviceMemoryProperties,
+    max_dim: u32,
+    sampler: vk::Sampler,
     set_layout: vk::DescriptorSetLayout,
     pipeline_layout: vk::PipelineLayout,
     pipeline: vk::Pipeline,
@@ -34,18 +52,57 @@ pub struct GpuContext {
     device_name: String,
 }
 
-/// A volume uploaded to the device. It must not outlive the [`GpuContext`] it came from.
+/// A volume on the device: a 3D image in device-local memory, sampled through the context's
+/// sampler. It must not outlive the [`GpuContext`] it came from.
 pub struct GpuVolume<'a> {
     ctx: &'a GpuContext,
-    buffer: vk::Buffer,
+    image: vk::Image,
     memory: vk::DeviceMemory,
+    view: vk::ImageView,
     dims: [usize; 3],
     spacing: DVec3,
     len: usize,
 }
 
+/// A buffer and its memory, freed on drop. Null handles are allowed, so a partly built value
+/// cleans up whatever it holds.
+struct Buf<'a> {
+    ctx: &'a GpuContext,
+    buffer: vk::Buffer,
+    memory: vk::DeviceMemory,
+}
+
+impl Buf<'_> {
+    fn write(&self, bytes: &[u8]) -> VizResult<()> {
+        self.ctx.write(self.memory, bytes)
+    }
+
+    fn read(&self, len: usize) -> VizResult<Vec<u8>> {
+        self.ctx.read(self.memory, len)
+    }
+}
+
+impl Drop for Buf<'_> {
+    fn drop(&mut self) {
+        self.ctx.free_buffer(self.buffer, self.memory);
+    }
+}
+
+/// A device that can run the kernel, as found by [`GpuContext::build`].
+struct Candidate {
+    pd: vk::PhysicalDevice,
+    qf: u32,
+    discrete: bool,
+    name: String,
+    max_dim: u32,
+}
+
 fn unsupported<E: std::fmt::Debug>(what: &'static str) -> impl FnOnce(E) -> VizError {
     move |e| VizError::Unsupported(format!("{what}: {e:?}"))
+}
+
+fn map_vk<E: std::fmt::Debug>(e: E) -> VizError {
+    VizError::Unsupported(format!("Vulkan: {e:?}"))
 }
 
 impl GpuContext {
@@ -88,8 +145,7 @@ impl GpuContext {
             unsafe { instance.enumerate_physical_devices() },
             "enumerate devices"
         );
-        // (device, compute queue family, is discrete, name)
-        let mut best: Option<(vk::PhysicalDevice, u32, bool, String)> = None;
+        let mut best: Option<Candidate> = None;
         for pd in pdevs {
             let props = unsafe { instance.get_physical_device_properties(pd) };
             let families = unsafe { instance.get_physical_device_queue_family_properties(pd) };
@@ -99,32 +155,50 @@ impl GpuContext {
             else {
                 continue;
             };
+            // The volume is an R32_SFLOAT 3D image read with texelFetch. Sampling is optional for
+            // a format in Vulkan, so skip devices that do not support it.
+            let format = unsafe {
+                instance.get_physical_device_format_properties(pd, vk::Format::R32_SFLOAT)
+            };
+            if !format
+                .optimal_tiling_features
+                .contains(vk::FormatFeatureFlags::SAMPLED_IMAGE)
+            {
+                continue;
+            }
             let discrete = props.device_type == vk::PhysicalDeviceType::DISCRETE_GPU;
-            let name = unsafe { CStr::from_ptr(props.device_name.as_ptr()) }
-                .to_string_lossy()
-                .into_owned();
-            let better = best.as_ref().is_none_or(|b| discrete && !b.2);
-            if better {
-                best = Some((pd, q as u32, discrete, name));
+            let candidate = Candidate {
+                pd,
+                qf: q as u32,
+                discrete,
+                name: unsafe { CStr::from_ptr(props.device_name.as_ptr()) }
+                    .to_string_lossy()
+                    .into_owned(),
+                max_dim: props.limits.max_image_dimension3_d,
+            };
+            if best.as_ref().is_none_or(|b| discrete && !b.discrete) {
+                best = Some(candidate);
             }
         }
-        let Some((pd, qf, _, device_name)) = best else {
-            let err = VizError::Unsupported("no Vulkan device with a compute queue".into());
+        let Some(best) = best else {
+            let err = VizError::Unsupported(
+                "no Vulkan device with a compute queue and sampled 3D R32_SFLOAT images".into(),
+            );
             return Err(Box::new((entry, instance, err)));
         };
 
         let priorities = [1.0f32];
         let queue_info = vk::DeviceQueueCreateInfo::default()
-            .queue_family_index(qf)
+            .queue_family_index(best.qf)
             .queue_priorities(&priorities);
         let dev_info =
             vk::DeviceCreateInfo::default().queue_create_infos(std::slice::from_ref(&queue_info));
         let device = tryv!(
-            unsafe { instance.create_device(pd, &dev_info, None) },
+            unsafe { instance.create_device(best.pd, &dev_info, None) },
             "create device"
         );
-        let queue = unsafe { device.get_device_queue(qf, 0) };
-        let memory = unsafe { instance.get_physical_device_memory_properties(pd) };
+        let queue = unsafe { device.get_device_queue(best.qf, 0) };
+        let memory = unsafe { instance.get_physical_device_memory_properties(best.pd) };
 
         let words = tryv!(
             ash::util::read_spv(&mut Cursor::new(SPIRV)),
@@ -145,7 +219,7 @@ impl GpuContext {
         };
         let bindings = [
             binding(0, vk::DescriptorType::UNIFORM_BUFFER),
-            binding(1, vk::DescriptorType::STORAGE_BUFFER),
+            binding(1, vk::DescriptorType::COMBINED_IMAGE_SAMPLER),
             binding(2, vk::DescriptorType::STORAGE_BUFFER),
             binding(3, vk::DescriptorType::STORAGE_BUFFER),
         ];
@@ -181,8 +255,12 @@ impl GpuContext {
                 descriptor_count: 1,
             },
             vk::DescriptorPoolSize {
+                ty: vk::DescriptorType::COMBINED_IMAGE_SAMPLER,
+                descriptor_count: 1,
+            },
+            vk::DescriptorPoolSize {
                 ty: vk::DescriptorType::STORAGE_BUFFER,
-                descriptor_count: 3,
+                descriptor_count: 2,
             },
         ];
         let pool_info = vk::DescriptorPoolCreateInfo::default()
@@ -192,8 +270,23 @@ impl GpuContext {
             unsafe { device.create_descriptor_pool(&pool_info, None) },
             "descriptor pool"
         );
+        // The shader reads with texelFetch, so this sampler is only there to satisfy the descriptor
+        // type. Nearest filtering and clamp-to-edge keep it cheap and inert.
+        let sampler_info = vk::SamplerCreateInfo::default()
+            .mag_filter(vk::Filter::NEAREST)
+            .min_filter(vk::Filter::NEAREST)
+            .mipmap_mode(vk::SamplerMipmapMode::NEAREST)
+            .address_mode_u(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .address_mode_v(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .address_mode_w(vk::SamplerAddressMode::CLAMP_TO_EDGE)
+            .min_lod(0.0)
+            .max_lod(0.0);
+        let sampler = tryv!(
+            unsafe { device.create_sampler(&sampler_info, None) },
+            "sampler"
+        );
         let cmd_info = vk::CommandPoolCreateInfo::default()
-            .queue_family_index(qf)
+            .queue_family_index(best.qf)
             .flags(vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER);
         let command_pool = tryv!(
             unsafe { device.create_command_pool(&cmd_info, None) },
@@ -206,13 +299,15 @@ impl GpuContext {
             device,
             queue,
             memory,
+            max_dim: best.max_dim,
+            sampler,
             set_layout,
             pipeline_layout,
             pipeline,
             shader,
             pool,
             command_pool,
-            device_name,
+            device_name: best.name,
         })
     }
 
@@ -221,8 +316,8 @@ impl GpuContext {
         &self.device_name
     }
 
-    /// Copies a volume to the device. `data` holds `dims[0] * dims[1] * dims[2]` samples, x
-    /// fastest, as for `RaycastParams`.
+    /// Copies a volume to the device, as a 3D image in device-local memory. `data` holds
+    /// `dims[0] * dims[1] * dims[2]` samples, x fastest, as for `RaycastParams`.
     pub fn upload(
         &self,
         dims: [usize; 3],
@@ -236,22 +331,119 @@ impl GpuContext {
                 data.len()
             )));
         }
+        let max = self.max_dim as usize;
+        if dims.iter().any(|&d| d > max) {
+            return Err(VizError::Unsupported(format!(
+                "volume dimensions {dims:?} exceed the device limit of {max} per axis"
+            )));
+        }
         // SAFETY: f32 has no padding and every bit pattern is a valid byte, so the samples can
         // be viewed as bytes. The slice covers exactly `data`.
         let bytes = unsafe {
             std::slice::from_raw_parts(data.as_ptr().cast::<u8>(), std::mem::size_of_val(data))
         };
-        let (buffer, memory) =
-            self.buffer(bytes.len() as u64, vk::BufferUsageFlags::STORAGE_BUFFER)?;
-        self.write(memory, bytes)?;
-        Ok(GpuVolume {
+        let d = &self.device;
+
+        // Fields start null and are filled in as the resources are created, so the `?`s below
+        // free exactly what exists.
+        let mut vol = GpuVolume {
             ctx: self,
-            buffer,
-            memory,
+            image: vk::Image::null(),
+            memory: vk::DeviceMemory::null(),
+            view: vk::ImageView::null(),
             dims,
             spacing,
             len: data.len(),
-        })
+        };
+        let extent = vk::Extent3D {
+            width: dims[0] as u32,
+            height: dims[1] as u32,
+            depth: dims[2] as u32,
+        };
+        let image_info = vk::ImageCreateInfo::default()
+            .image_type(vk::ImageType::TYPE_3D)
+            .format(vk::Format::R32_SFLOAT)
+            .extent(extent)
+            .mip_levels(1)
+            .array_layers(1)
+            .samples(vk::SampleCountFlags::TYPE_1)
+            .tiling(vk::ImageTiling::OPTIMAL)
+            .usage(vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST)
+            .sharing_mode(vk::SharingMode::EXCLUSIVE)
+            .initial_layout(vk::ImageLayout::UNDEFINED);
+        vol.image = unsafe { d.create_image(&image_info, None) }.map_err(map_vk)?;
+        let req = unsafe { d.get_image_memory_requirements(vol.image) };
+        vol.memory = self.allocate(req, vk::MemoryPropertyFlags::DEVICE_LOCAL)?;
+        unsafe { d.bind_image_memory(vol.image, vol.memory, 0) }.map_err(map_vk)?;
+        let view_info = vk::ImageViewCreateInfo::default()
+            .image(vol.image)
+            .view_type(vk::ImageViewType::TYPE_3D)
+            .format(vk::Format::R32_SFLOAT)
+            .subresource_range(COLOR_RANGE);
+        vol.view = unsafe { d.create_image_view(&view_info, None) }.map_err(map_vk)?;
+
+        let staging = self.buffer(bytes.len() as u64, vk::BufferUsageFlags::TRANSFER_SRC, HOST)?;
+        staging.write(bytes)?;
+        let image = vol.image;
+        self.submit_once(|cb| unsafe {
+            let to_copy = vk::ImageMemoryBarrier::default()
+                .old_layout(vk::ImageLayout::UNDEFINED)
+                .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(image)
+                .subresource_range(COLOR_RANGE)
+                .src_access_mask(vk::AccessFlags::empty())
+                .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+            d.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::TOP_OF_PIPE,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_copy],
+            );
+            let region = vk::BufferImageCopy {
+                buffer_offset: 0,
+                buffer_row_length: 0,
+                buffer_image_height: 0,
+                image_subresource: vk::ImageSubresourceLayers {
+                    aspect_mask: vk::ImageAspectFlags::COLOR,
+                    mip_level: 0,
+                    base_array_layer: 0,
+                    layer_count: 1,
+                },
+                image_offset: vk::Offset3D::default(),
+                image_extent: extent,
+            };
+            d.cmd_copy_buffer_to_image(
+                cb,
+                staging.buffer,
+                image,
+                vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                &[region],
+            );
+            let to_sample = vk::ImageMemoryBarrier::default()
+                .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                .new_layout(vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .image(image)
+                .subresource_range(COLOR_RANGE)
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::SHADER_READ);
+            d.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[],
+                &[to_sample],
+            );
+        })?;
+        Ok(vol)
     }
 
     /// Renders `vol` through `view` into a `width` x `height` image, as `SoftRenderer::render_volume`
@@ -285,39 +477,41 @@ impl GpuContext {
         let lut_bytes = flat_bytes(params.lut);
         let out_len = width as u64 * height as u64 * 16;
 
-        let (uniform_buf, uniform_mem) =
-            self.buffer(uniform.len() as u64, vk::BufferUsageFlags::UNIFORM_BUFFER)?;
-        let (lut_buf, lut_mem) =
-            self.buffer(lut_bytes.len() as u64, vk::BufferUsageFlags::STORAGE_BUFFER)?;
-        let (out_buf, out_mem) = self.buffer(out_len, vk::BufferUsageFlags::STORAGE_BUFFER)?;
-        let result = (|| {
-            self.write(uniform_mem, &uniform)?;
-            self.write(lut_mem, &lut_bytes)?;
-            self.dispatch(
-                [
-                    (
-                        uniform_buf,
-                        vk::DescriptorType::UNIFORM_BUFFER,
-                        uniform.len() as u64,
-                    ),
-                    (vol.buffer, vk::DescriptorType::STORAGE_BUFFER, 0),
-                    (
-                        lut_buf,
-                        vk::DescriptorType::STORAGE_BUFFER,
-                        lut_bytes.len() as u64,
-                    ),
-                    (out_buf, vk::DescriptorType::STORAGE_BUFFER, out_len),
-                ],
-                width,
-                height,
-            )?;
-            self.read(out_mem, out_len as usize)
-        })();
-        self.free_buffer(uniform_buf, uniform_mem);
-        self.free_buffer(lut_buf, lut_mem);
-        self.free_buffer(out_buf, out_mem);
+        // The uniform and lookup table are small and rewritten per call, so they stay host-visible.
+        // The output is written only by the GPU, so it lives in device-local memory and is copied
+        // into a host-visible readback buffer.
+        let uniform_buf = self.buffer(
+            uniform.len() as u64,
+            vk::BufferUsageFlags::UNIFORM_BUFFER,
+            HOST,
+        )?;
+        uniform_buf.write(&uniform)?;
+        let lut_buf = self.buffer(
+            lut_bytes.len() as u64,
+            vk::BufferUsageFlags::STORAGE_BUFFER,
+            HOST,
+        )?;
+        lut_buf.write(&lut_bytes)?;
+        let out_buf = self.buffer(
+            out_len,
+            vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_SRC,
+            vk::MemoryPropertyFlags::DEVICE_LOCAL,
+        )?;
+        let readback = self.buffer(out_len, vk::BufferUsageFlags::TRANSFER_DST, HOST)?;
 
-        let floats = result?;
+        self.run_kernel(
+            vol,
+            [
+                (&uniform_buf, uniform.len() as u64),
+                (&lut_buf, lut_bytes.len() as u64),
+                (&out_buf, out_len),
+            ],
+            &readback,
+            width,
+            height,
+        )?;
+        let floats = readback.read(out_len as usize)?;
+
         let mut image = RgbaImage::new(width, height);
         // The shader writes premultiplied colour and opacity as f32 per pixel. The CPU path rounds
         // the same values to 8 bits, so do the same here.
@@ -332,57 +526,73 @@ impl GpuContext {
         Ok(image)
     }
 
-    /// Binds the buffers, runs one workgroup grid over the image, and waits for it to finish.
-    fn dispatch(
+    /// Binds the volume image, the uniform block, the lookup table and the output, runs one
+    /// workgroup grid over the image, then copies the output to `readback`. It waits for the
+    /// work to finish. `bufs` holds the uniform, lookup table and output with their byte lengths.
+    fn run_kernel(
         &self,
-        bindings: [(vk::Buffer, vk::DescriptorType, u64); 4],
+        vol: &GpuVolume<'_>,
+        bufs: [(&Buf<'_>, u64); 3],
+        readback: &Buf<'_>,
         width: u32,
         height: u32,
     ) -> VizResult<()> {
         let d = &self.device;
-        let map = |e| VizError::Unsupported(format!("Vulkan: {e:?}"));
+        let [(uniform, uniform_len), (lut, lut_len), (out, out_len)] = bufs;
         unsafe { d.reset_descriptor_pool(self.pool, vk::DescriptorPoolResetFlags::empty()) }
-            .map_err(map)?;
+            .map_err(map_vk)?;
         let set_layouts = [self.set_layout];
         let alloc = vk::DescriptorSetAllocateInfo::default()
             .descriptor_pool(self.pool)
             .set_layouts(&set_layouts);
-        let set = unsafe { d.allocate_descriptor_sets(&alloc) }.map_err(map)?[0];
+        let set = unsafe { d.allocate_descriptor_sets(&alloc) }.map_err(map_vk)?[0];
 
-        let infos: Vec<[vk::DescriptorBufferInfo; 1]> = bindings
-            .iter()
-            .map(|&(buffer, _, range)| {
-                let range = if range == 0 { vk::WHOLE_SIZE } else { range };
-                [vk::DescriptorBufferInfo {
-                    buffer,
-                    offset: 0,
-                    range,
-                }]
-            })
-            .collect();
-        let writes: Vec<vk::WriteDescriptorSet> = bindings
-            .iter()
-            .enumerate()
-            .map(|(i, &(_, ty, _))| {
-                vk::WriteDescriptorSet::default()
-                    .dst_set(set)
-                    .dst_binding(i as u32)
-                    .descriptor_type(ty)
-                    .buffer_info(&infos[i])
-            })
-            .collect();
+        let uniform_info = [vk::DescriptorBufferInfo {
+            buffer: uniform.buffer,
+            offset: 0,
+            range: uniform_len,
+        }];
+        let image_info = [vk::DescriptorImageInfo {
+            sampler: self.sampler,
+            image_view: vol.view,
+            image_layout: vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL,
+        }];
+        let lut_info = [vk::DescriptorBufferInfo {
+            buffer: lut.buffer,
+            offset: 0,
+            range: lut_len,
+        }];
+        let out_info = [vk::DescriptorBufferInfo {
+            buffer: out.buffer,
+            offset: 0,
+            range: out_len,
+        }];
+        let writes = [
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(0)
+                .descriptor_type(vk::DescriptorType::UNIFORM_BUFFER)
+                .buffer_info(&uniform_info),
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(1)
+                .descriptor_type(vk::DescriptorType::COMBINED_IMAGE_SAMPLER)
+                .image_info(&image_info),
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(2)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .buffer_info(&lut_info),
+            vk::WriteDescriptorSet::default()
+                .dst_set(set)
+                .dst_binding(3)
+                .descriptor_type(vk::DescriptorType::STORAGE_BUFFER)
+                .buffer_info(&out_info),
+        ];
         unsafe { d.update_descriptor_sets(&writes, &[]) };
 
-        let cb_alloc = vk::CommandBufferAllocateInfo::default()
-            .command_pool(self.command_pool)
-            .level(vk::CommandBufferLevel::PRIMARY)
-            .command_buffer_count(1);
-        let cb = unsafe { d.allocate_command_buffers(&cb_alloc) }.map_err(map)?[0];
-        let begin = vk::CommandBufferBeginInfo::default()
-            .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
         let sets = [set];
-        unsafe {
-            d.begin_command_buffer(cb, &begin).map_err(map)?;
+        self.submit_once(|cb| unsafe {
             d.cmd_bind_pipeline(cb, vk::PipelineBindPoint::COMPUTE, self.pipeline);
             d.cmd_bind_descriptor_sets(
                 cb,
@@ -393,68 +603,123 @@ impl GpuContext {
                 &[],
             );
             d.cmd_dispatch(cb, width.div_ceil(LOCAL), height.div_ceil(LOCAL), 1);
-            d.end_command_buffer(cb).map_err(map)?;
-        }
 
-        let fence =
-            unsafe { d.create_fence(&vk::FenceCreateInfo::default(), None) }.map_err(map)?;
-        let cbs = [cb];
-        let submit = vk::SubmitInfo::default().command_buffers(&cbs);
-        let run = unsafe {
-            d.queue_submit(self.queue, &[submit], fence)
-                .map_err(map)
-                .and_then(|()| d.wait_for_fences(&[fence], true, u64::MAX).map_err(map))
-        };
-        unsafe {
-            d.destroy_fence(fence, None);
-            d.free_command_buffers(self.command_pool, &[cb]);
-        }
+            let to_read = vk::BufferMemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::SHADER_WRITE)
+                .dst_access_mask(vk::AccessFlags::TRANSFER_READ)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .buffer(out.buffer)
+                .offset(0)
+                .size(out_len);
+            d.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::COMPUTE_SHADER,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[to_read],
+                &[],
+            );
+            let copy = vk::BufferCopy {
+                src_offset: 0,
+                dst_offset: 0,
+                size: out_len,
+            };
+            d.cmd_copy_buffer(cb, out.buffer, readback.buffer, &[copy]);
+
+            let to_host = vk::BufferMemoryBarrier::default()
+                .src_access_mask(vk::AccessFlags::TRANSFER_WRITE)
+                .dst_access_mask(vk::AccessFlags::HOST_READ)
+                .src_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .dst_queue_family_index(vk::QUEUE_FAMILY_IGNORED)
+                .buffer(readback.buffer)
+                .offset(0)
+                .size(out_len);
+            d.cmd_pipeline_barrier(
+                cb,
+                vk::PipelineStageFlags::TRANSFER,
+                vk::PipelineStageFlags::HOST,
+                vk::DependencyFlags::empty(),
+                &[],
+                &[to_host],
+                &[],
+            );
+        })
+    }
+
+    /// Records one command buffer with `record`, submits it, and waits for it to finish.
+    fn submit_once(&self, record: impl FnOnce(vk::CommandBuffer)) -> VizResult<()> {
+        let d = &self.device;
+        let cb_alloc = vk::CommandBufferAllocateInfo::default()
+            .command_pool(self.command_pool)
+            .level(vk::CommandBufferLevel::PRIMARY)
+            .command_buffer_count(1);
+        let cb = unsafe { d.allocate_command_buffers(&cb_alloc) }.map_err(map_vk)?[0];
+        let run = (|| -> VizResult<()> {
+            let begin = vk::CommandBufferBeginInfo::default()
+                .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
+            unsafe { d.begin_command_buffer(cb, &begin) }.map_err(map_vk)?;
+            record(cb);
+            unsafe { d.end_command_buffer(cb) }.map_err(map_vk)?;
+
+            let fence =
+                unsafe { d.create_fence(&vk::FenceCreateInfo::default(), None) }.map_err(map_vk)?;
+            let cbs = [cb];
+            let submit = vk::SubmitInfo::default().command_buffers(&cbs);
+            let result = unsafe {
+                d.queue_submit(self.queue, &[submit], fence)
+                    .map_err(map_vk)
+                    .and_then(|()| d.wait_for_fences(&[fence], true, u64::MAX).map_err(map_vk))
+            };
+            unsafe { d.destroy_fence(fence, None) };
+            result
+        })();
+        unsafe { d.free_command_buffers(self.command_pool, &[cb]) };
         run
     }
 
-    /// Creates a host-visible, host-coherent buffer. Simple and correct on every driver; a
-    /// device-local copy path is the next step if upload time matters.
+    /// Picks a memory type that `req` allows and that has every flag in `want`.
+    fn allocate(
+        &self,
+        req: vk::MemoryRequirements,
+        want: vk::MemoryPropertyFlags,
+    ) -> VizResult<vk::DeviceMemory> {
+        let index = (0..self.memory.memory_type_count)
+            .find(|&i| {
+                req.memory_type_bits & (1 << i) != 0
+                    && self.memory.memory_types[i as usize]
+                        .property_flags
+                        .contains(want)
+            })
+            .ok_or_else(|| VizError::Unsupported(format!("no memory type with flags {want:?}")))?;
+        let alloc = vk::MemoryAllocateInfo::default()
+            .allocation_size(req.size)
+            .memory_type_index(index);
+        unsafe { self.device.allocate_memory(&alloc, None) }.map_err(map_vk)
+    }
+
+    /// Creates a buffer and binds memory of the requested kind to it.
     fn buffer(
         &self,
         size: u64,
         usage: vk::BufferUsageFlags,
-    ) -> VizResult<(vk::Buffer, vk::DeviceMemory)> {
-        let map = |e| VizError::Unsupported(format!("Vulkan: {e:?}"));
-        let size = size.max(4);
+        want: vk::MemoryPropertyFlags,
+    ) -> VizResult<Buf<'_>> {
         let info = vk::BufferCreateInfo::default()
-            .size(size)
+            .size(size.max(4))
             .usage(usage)
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
-        let buffer = unsafe { self.device.create_buffer(&info, None) }.map_err(map)?;
+        let buffer = unsafe { self.device.create_buffer(&info, None) }.map_err(map_vk)?;
+        let mut buf = Buf {
+            ctx: self,
+            buffer,
+            memory: vk::DeviceMemory::null(),
+        };
         let req = unsafe { self.device.get_buffer_memory_requirements(buffer) };
-        let want = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
-        let type_index = (0..self.memory.memory_type_count).find(|&i| {
-            req.memory_type_bits & (1 << i) != 0
-                && self.memory.memory_types[i as usize]
-                    .property_flags
-                    .contains(want)
-        });
-        let Some(type_index) = type_index else {
-            unsafe { self.device.destroy_buffer(buffer, None) };
-            return Err(VizError::Unsupported(
-                "no host-visible memory for the buffer".into(),
-            ));
-        };
-        let alloc = vk::MemoryAllocateInfo::default()
-            .allocation_size(req.size)
-            .memory_type_index(type_index);
-        let memory = match unsafe { self.device.allocate_memory(&alloc, None) } {
-            Ok(m) => m,
-            Err(e) => {
-                unsafe { self.device.destroy_buffer(buffer, None) };
-                return Err(map(e));
-            }
-        };
-        if let Err(e) = unsafe { self.device.bind_buffer_memory(buffer, memory, 0) } {
-            self.free_buffer(buffer, memory);
-            return Err(map(e));
-        }
-        Ok((buffer, memory))
+        buf.memory = self.allocate(req, want)?;
+        unsafe { self.device.bind_buffer_memory(buffer, buf.memory, 0) }.map_err(map_vk)?;
+        Ok(buf)
     }
 
     fn free_buffer(&self, buffer: vk::Buffer, memory: vk::DeviceMemory) {
@@ -465,12 +730,11 @@ impl GpuContext {
     }
 
     fn write(&self, memory: vk::DeviceMemory, bytes: &[u8]) -> VizResult<()> {
-        let map = |e| VizError::Unsupported(format!("Vulkan: {e:?}"));
         unsafe {
             let ptr = self
                 .device
                 .map_memory(memory, 0, bytes.len() as u64, vk::MemoryMapFlags::empty())
-                .map_err(map)?;
+                .map_err(map_vk)?;
             std::ptr::copy_nonoverlapping(bytes.as_ptr(), ptr.cast::<u8>(), bytes.len());
             self.device.unmap_memory(memory);
         }
@@ -478,13 +742,12 @@ impl GpuContext {
     }
 
     fn read(&self, memory: vk::DeviceMemory, len: usize) -> VizResult<Vec<u8>> {
-        let map = |e| VizError::Unsupported(format!("Vulkan: {e:?}"));
         let mut out = vec![0u8; len];
         unsafe {
             let ptr = self
                 .device
                 .map_memory(memory, 0, len as u64, vk::MemoryMapFlags::empty())
-                .map_err(map)?;
+                .map_err(map_vk)?;
             std::ptr::copy_nonoverlapping(ptr.cast::<u8>(), out.as_mut_ptr(), len);
             self.device.unmap_memory(memory);
         }
@@ -504,6 +767,7 @@ impl Drop for GpuContext {
             self.device
                 .destroy_descriptor_set_layout(self.set_layout, None);
             self.device.destroy_shader_module(self.shader, None);
+            self.device.destroy_sampler(self.sampler, None);
             self.device.destroy_device(None);
             self.instance.destroy_instance(None);
         }
@@ -512,7 +776,12 @@ impl Drop for GpuContext {
 
 impl Drop for GpuVolume<'_> {
     fn drop(&mut self) {
-        self.ctx.free_buffer(self.buffer, self.memory);
+        // SAFETY: the context outlives the volume, and null handles are ignored by these calls.
+        unsafe {
+            self.ctx.device.destroy_image_view(self.view, None);
+            self.ctx.device.destroy_image(self.image, None);
+            self.ctx.device.free_memory(self.memory, None);
+        }
     }
 }
 
