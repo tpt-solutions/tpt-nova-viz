@@ -41,3 +41,4 @@ templates/web/pkg/
 *.pdb
 !samples/real/*.las
 _site/
+!samples/real/*.dcm
