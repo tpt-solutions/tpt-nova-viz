@@ -12,4 +12,4 @@ publish = false
 # of tpt-solutions/tpt-window (see deny.toml allow-git).
 [dependencies]
 tpt-nova-viz-core.workspace = true
-tpt-window = { git = "https://github.com/tpt-solutions/tpt-window", rev = "0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b" }
+tpt-window = { git = "https://github.com/tpt-solutions/tpt-window", rev = "078e949211d359215349020d6290298e2d3b85bc" }

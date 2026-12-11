@@ -28,7 +28,7 @@ tpt-nova-viz-pointcloud.workspace = true
 tpt-nova-viz-gui = { path = "../tpt-nova-viz-gui" }
 tpt-nova-viz-window = { path = "../tpt-nova-viz-window" }
 # Pinned to the same commit as tpt-nova-viz-window (see deny.toml allow-git).
-tpt-window = { git = "https://github.com/tpt-solutions/tpt-window", rev = "0b9bbfaa9f1dcbaa4541a35b35a2c417988f751b" }
+tpt-window = { git = "https://github.com/tpt-solutions/tpt-window", rev = "078e949211d359215349020d6290298e2d3b85bc" }
 
 [[bin]]
 name = "tpt-nova-viz-viewer"
