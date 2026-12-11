@@ -5,4 +5,5 @@ pub mod app;
 pub mod commands;
 pub mod job;
 pub mod mcp;
+pub mod notes;
 pub mod view;

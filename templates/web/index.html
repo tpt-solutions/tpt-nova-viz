@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>tpt-nova-viz (browser slice viewer)</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1rem; background: #121218; color: #e6e6ea; }
+  #layout { display: flex; gap: 1rem; align-items: flex-start; }
+  #controls label { display: block; margin-top: 0.6rem; }
+  #controls input[type=range] { width: 16rem; }
+  canvas { background: #000; image-rendering: pixelated; max-width: 75vw; max-height: 80vh; }
+  #status { margin-top: 0.8rem; font-size: 0.9rem; color: #9aa; }
+</style>
+</head>
+<body>
+<h1>tpt-nova-viz: browser slice viewer</h1>
+<p>
+  A synthetic phantom is drawn on the CPU and shown on a canvas. This page does not use WebGPU
+  and does not do volume rendering. It has not been tested in a browser by the project yet.
+</p>
+<div id="layout">
+  <div id="controls">
+    <label>Axis
+      <select id="axis">
+        <option value="0">Axial</option>
+        <option value="1">Coronal</option>
+        <option value="2">Sagittal</option>
+      </select>
+    </label>
+    <label>Slice <span id="index-value"></span>
+      <input type="range" id="index" min="0" max="0" value="0">
+    </label>
+    <label>Window <span id="window-value"></span>
+      <input type="range" id="window" min="0.05" max="2" step="0.01" value="1">
+    </label>
+    <label>Level <span id="level-value"></span>
+      <input type="range" id="level" min="0" max="1" step="0.01" value="0.5">
+    </label>
+    <label>Phantom size (voxels)
+      <input type="number" id="side" min="8" max="256" value="64">
+    </label>
+    <label><button id="rebuild">Rebuild phantom</button></label>
+  </div>
+  <canvas id="view"></canvas>
+</div>
+<div id="status">Loading...</div>
+
+<script type="module">
+  import init, { WebVolume } from "./pkg/tpt_nova_viz_web.js";
+
+  const el = (id) => document.getElementById(id);
+  const canvas = el("view");
+  const ctx = canvas.getContext("2d");
+  const status = (text) => { el("status").textContent = text; };
+  let volume = null;
+
+  function refreshRange() {
+    const axis = Number(el("axis").value);
+    const count = volume.slice_count(axis);
+    el("index").max = String(count - 1);
+    el("index").value = String(Math.min(Number(el("index").value), count - 1));
+  }
+
+  function draw() {
+    if (!volume) return;
+    const axis = Number(el("axis").value);
+    const index = Number(el("index").value);
+    const window = Number(el("window").value);
+    const level = Number(el("level").value);
+    el("index-value").textContent = `${index + 1} of ${volume.slice_count(axis)}`;
+    el("window-value").textContent = window.toFixed(2);
+    el("level-value").textContent = level.toFixed(2);
+    const [w, h] = volume.slice_size(axis);
+    canvas.width = w;
+    canvas.height = h;
+    const rgba = volume.slice_rgba(axis, index, window, level);
+    ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
+    status(`Slice ${w} x ${h} pixels`);
+  }
+
+  function rebuild() {
+    const side = Number(el("side").value);
+    volume = WebVolume.phantom(side);
+    refreshRange();
+    draw();
+  }
+
+  async function main() {
+    await init();
+    rebuild();
+    for (const id of ["axis", "index", "window", "level"]) {
+      el(id).addEventListener("input", () => { if (id === "axis") refreshRange(); draw(); });
+    }
+    el("rebuild").addEventListener("click", rebuild);
+  }
+
+  main().catch((err) => status(`Failed to start: ${err}`));
+</script>
+</body>
+</html>

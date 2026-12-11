@@ -5,7 +5,7 @@ use crate::scene::normalise;
 use std::error::Error;
 use std::path::Path;
 use std::sync::mpsc::{self, Receiver, TryRecvError};
-use tpt_nova_viz_volume::Volume;
+use tpt_nova_viz_volume::{load_volume, source_for_path, Volume};
 
 /// A series being read in the background. Its result arrives once; poll for it each frame.
 pub struct PendingLoad {
@@ -38,7 +38,13 @@ impl PendingLoad {
 
 /// Reads and stacks the series, then maps its values onto `0..=1` for the window controls.
 fn read_series(path: &Path) -> Result<Volume, Box<dyn Error>> {
-    let (raw, _info) = tpt_nova_viz_volume::load_dicom_dir(path)?;
+    // A folder is a DICOM series; a file is one NRRD or DICOM file.
+    let raw = if path.is_dir() {
+        tpt_nova_viz_volume::load_dicom_dir(path)?.0
+    } else {
+        let source = source_for_path(path).ok_or("not a volume file the viewer reads")?;
+        load_volume(&source)?
+    };
     Ok(normalise(&raw)?)
 }
 

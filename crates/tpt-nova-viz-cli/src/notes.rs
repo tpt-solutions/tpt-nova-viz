@@ -38,9 +38,7 @@ pub fn add_note(model: &Path, sidecar: &Path, position: DVec3, text: &str) -> Cm
     }
 
     let mut doc = if sidecar.exists() {
-        let len = std::fs::metadata(sidecar)
-            .map_err(|e| e.to_string())?
-            .len();
+        let len = std::fs::metadata(sidecar).map_err(|e| e.to_string())?.len();
         if len > MAX_SIDECAR_BYTES {
             return Err(format!(
                 "{} is larger than {MAX_SIDECAR_BYTES} bytes",
@@ -48,8 +46,7 @@ pub fn add_note(model: &Path, sidecar: &Path, position: DVec3, text: &str) -> Cm
             ));
         }
         let raw = std::fs::read_to_string(sidecar).map_err(|e| e.to_string())?;
-        serde_json::from_str::<Value>(&raw)
-            .map_err(|e| format!("{}: {e}", sidecar.display()))?
+        serde_json::from_str::<Value>(&raw).map_err(|e| format!("{}: {e}", sidecar.display()))?
     } else {
         let name = model
             .file_name()
@@ -63,7 +60,10 @@ pub fn add_note(model: &Path, sidecar: &Path, position: DVec3, text: &str) -> Cm
         .and_then(Value::as_array_mut)
         .ok_or_else(|| format!("{}: no notes array", sidecar.display()))?;
     if notes.len() >= MAX_NOTES {
-        return Err(format!("{} already holds {MAX_NOTES} notes", sidecar.display()));
+        return Err(format!(
+            "{} already holds {MAX_NOTES} notes",
+            sidecar.display()
+        ));
     }
     notes.push(json!({ "position": position.to_array(), "text": text }));
     let count = notes.len();
@@ -117,7 +117,10 @@ mod tests {
         let long = "x".repeat(MAX_NOTE_CHARS + 1);
         assert!(add_note(&model, &sidecar, DVec3::ZERO, &long).is_err());
         assert!(add_note(&model, &sidecar, DVec3::new(f64::NAN, 0.0, 0.0), "nan").is_err());
-        assert!(!sidecar.exists(), "a refused note must not create the sidecar");
+        assert!(
+            !sidecar.exists(),
+            "a refused note must not create the sidecar"
+        );
 
         let far = add_note(&model, &sidecar, DVec3::splat(1.0e6), "far away").unwrap();
         assert!(far.contains("outside the model's bounds"), "{far}");

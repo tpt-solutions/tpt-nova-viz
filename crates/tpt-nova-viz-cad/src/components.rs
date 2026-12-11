@@ -7,11 +7,27 @@ use tpt_nova_viz_core::{widen, Aabb, Color, Mat4, Vec3};
 /// Where a model came from.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CadSource {
-    Step { path: PathBuf },
-    Ifc { path: PathBuf },
-    Obj { path: PathBuf },
-    Gltf { path: PathBuf },
-    Stl { path: PathBuf },
+    Step {
+        path: PathBuf,
+    },
+    Ifc {
+        path: PathBuf,
+    },
+    Obj {
+        path: PathBuf,
+    },
+    Gltf {
+        path: PathBuf,
+    },
+    Stl {
+        path: PathBuf,
+    },
+    /// A file read by a parser added with [`crate::CadParserRegistry::register`]. `format` is the
+    /// parser's name.
+    Custom {
+        format: &'static str,
+        path: PathBuf,
+    },
 }
 
 /// Triangle mesh in its local space, placed in the model by `transform`.

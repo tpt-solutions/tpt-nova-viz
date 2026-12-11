@@ -22,4 +22,5 @@ tpt-nova-viz-measure.workspace = true
 tpt-nova-viz-pointcloud.workspace = true
 tpt-nova-viz-export.workspace = true
 tpt-nova-viz-volume.workspace = true
+tpt-nova-viz-cli = { path = "../tpt-nova-viz-cli" }
 pyo3 = { version = "0.30", features = ["extension-module"] }

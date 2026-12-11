@@ -36,3 +36,6 @@ web/pkg/
 
 __pycache__/
 *.pyc
+templates/web/pkg/
+*.pyd
+*.pdb

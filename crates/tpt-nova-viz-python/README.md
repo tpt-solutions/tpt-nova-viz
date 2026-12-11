@@ -73,6 +73,15 @@ render_slice_file("samples/ball.nrrd", "slice.png", axis_name="coronal",
 
 Paths are relative to the working directory of the Python process.
 
+Run a batch job (the same `[[step]]` file that `tpt-nova-viz run` takes) and get one line per output line back. A failing job raises `RuntimeError`, and the message includes the output of the steps that ran before the failure:
+
+```python
+from tpt_nova_viz import run_job
+
+for line in run_job("job.toml"):
+    print(line)
+```
+
 ## Testing
 
 The bindings have no test suite of their own yet. Check a build by installing the wheel and running the examples above. The functions themselves are tested in the crates they wrap.

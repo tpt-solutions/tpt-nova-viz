@@ -4,7 +4,7 @@
 use std::f64::consts::FRAC_PI_4;
 use std::path::Path;
 use tpt_nova_viz_cad::{load_cad, render_model};
-use tpt_nova_viz_camera::{fit_distance, VizCamera};
+use tpt_nova_viz_camera::framed_view;
 use tpt_nova_viz_core::{Aabb, DVec3, RgbaImage, ViewParams, VizError, VizResult};
 use tpt_nova_viz_export::write_image;
 use tpt_nova_viz_pointcloud::load_file;
@@ -42,21 +42,6 @@ pub fn parse_size(s: &str) -> Result<(u32, u32), String> {
     Ok((w, h))
 }
 
-#[cfg(test)]
-mod size_tests {
-    use super::parse_size;
-
-    #[test]
-    fn sizes_are_bounded() {
-        assert_eq!(parse_size("800x600").unwrap(), (800, 600));
-        assert_eq!(parse_size("4096X4096").unwrap(), (4096, 4096));
-        assert!(parse_size("0x600").is_err());
-        assert!(parse_size("8000x600").is_err());
-        assert!(parse_size("800").is_err());
-        assert!(parse_size("axb").is_err());
-    }
-}
-
 /// Parses `front`, `top` or `iso`.
 pub fn parse_view(s: &str) -> Result<ViewName, String> {
     match s {
@@ -75,25 +60,7 @@ fn view_params(bounds: &Aabb, view: ViewName, width: u32, height: u32) -> ViewPa
         ViewName::Top => (0.0, 1.5),
         ViewName::Iso => (FRAC_PI_4, 0.5),
     };
-    let fov = 45f64.to_radians();
-    let distance = fit_distance(bounds, fov, 1.1).max(1e-6);
-    let aspect = f64::from(width) / f64::from(height);
-    let camera = VizCamera {
-        target: bounds.center(),
-        distance,
-        yaw,
-        pitch,
-        fov,
-        near: distance * 1e-3,
-        far: distance * 1e3,
-        ..VizCamera::default()
-    };
-    ViewParams {
-        eye: camera.eye(),
-        view_proj: camera.view_proj(aspect),
-        fov_y: fov,
-        viewport_height_px: height as f32,
-    }
+    framed_view(bounds, yaw, pitch, 1.0, width, height)
 }
 
 fn check_size(width: u32, height: u32) -> VizResult<()> {
@@ -147,4 +114,19 @@ pub fn render_points(
     let view = view_params(&bounds, view, width, height);
     let img: RgbaImage = SoftRenderer::new().render(&scene, &view, width, height)?;
     write_image(&img, output)
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::parse_size;
+
+    #[test]
+    fn sizes_are_bounded() {
+        assert_eq!(parse_size("800x600").unwrap(), (800, 600));
+        assert_eq!(parse_size("4096X4096").unwrap(), (4096, 4096));
+        assert!(parse_size("0x600").is_err());
+        assert!(parse_size("8000x600").is_err());
+        assert!(parse_size("800").is_err());
+        assert!(parse_size("axb").is_err());
+    }
 }

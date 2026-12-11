@@ -122,23 +122,27 @@ impl CadParserRegistry {
             .map(|b| b.as_ref())
     }
 
-    /// Loads `path` with the parser registered for its extension.
+    /// Loads `path` with the parser registered for its extension. A parser registered for a new
+    /// extension is used the same way as the built-in ones.
     pub fn load(&self, path: &Path) -> VizResult<CadModel> {
         let ext = path.extension().and_then(|e| e.to_str()).ok_or_else(|| {
             VizError::InvalidArgument(format!("no extension: {}", path.display()))
         })?;
         let lower = ext.to_ascii_lowercase();
-        let source = match lower.as_str() {
-            "obj" => CadSource::Obj { path: path.into() },
-            "gltf" | "glb" => CadSource::Gltf { path: path.into() },
-            "stl" => CadSource::Stl { path: path.into() },
-            "ifc" => CadSource::Ifc { path: path.into() },
-            "step" | "stp" => CadSource::Step { path: path.into() },
-            other => return Err(VizError::Unsupported(format!("no parser for .{other}"))),
-        };
         let parser = self
             .parser_for(&lower)
             .ok_or_else(|| VizError::Unsupported(format!("no parser for .{lower}")))?;
+        let source = match parser.name() {
+            "obj" => CadSource::Obj { path: path.into() },
+            "gltf" => CadSource::Gltf { path: path.into() },
+            "stl" => CadSource::Stl { path: path.into() },
+            "ifc" => CadSource::Ifc { path: path.into() },
+            "step" => CadSource::Step { path: path.into() },
+            other => CadSource::Custom {
+                format: other,
+                path: path.into(),
+            },
+        };
         Ok(CadModel::from_parts(source, parser.parse_file(path)?))
     }
 }

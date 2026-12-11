@@ -25,6 +25,10 @@ tpt-nova-viz-soft.workspace = true
 tpt-nova-viz-export.workspace = true
 tpt-nova-viz-measure.workspace = true
 tpt-nova-viz-pointcloud.workspace = true
+tpt-nova-viz-cad.workspace = true
+tpt-nova-viz-camera.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 tpt-nova-viz-gui = { path = "../tpt-nova-viz-gui" }
 tpt-nova-viz-window = { path = "../tpt-nova-viz-window" }
 # Pinned to the same commit as tpt-nova-viz-window (see deny.toml allow-git).

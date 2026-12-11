@@ -86,6 +86,13 @@ Enable the pre-commit hook once per clone with `git config core.hooksPath .githo
 
 - `TPT_GPU_REQUIRED=1`: a missing GPU adapter fails the GPU tests instead of printing `SKIPPED`.
 
+## Guides
+
+- [Cookbook](docs/cookbook.md): recipes for the command line, Python, MCP and the viewer.
+- [Extending](docs/extending.md): the extension points, and which ones are plug-ins.
+- [Ideas](docs/ideas.md): the ideas evaluated, with a verdict for each.
+- [Templates](templates/README.md): starting points for a report tool, a batch job, a Python script and a web page.
+
 ## Upstream dependencies
 
 `tpt-nova` (core runtime) is the only upstream dependency. It is a git dependency pinned to commit `2ff71ab` in the workspace `Cargo.toml`, so a fresh clone builds without any sibling checkout. Source: <https://github.com/tpt-solutions/tpt-nova>.

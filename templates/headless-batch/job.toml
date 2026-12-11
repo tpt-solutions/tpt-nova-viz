@@ -1,0 +1,34 @@
+# A batch job for tpt-nova-viz. Run it from the folder that holds the inputs:
+#
+#     tpt-nova-viz run job.toml
+#
+# Each [[step]] takes the same arguments as its command, written as keys. Steps run in order,
+# and the first failure stops the job. Paths are relative to the folder you run it from.
+
+[[step]]
+command = "info"
+input = "models/part.obj"
+
+[[step]]
+command = "measure"
+input = "models/part.obj"
+kind = "area"
+units = "mm"
+
+[[step]]
+command = "convert"
+input = "models/part.obj"
+output = "out/part.stl"
+
+[[step]]
+command = "render"
+input = "models/part.obj"
+output = "out/part-iso.png"
+view = "iso"
+size = "800x600"
+
+[[step]]
+command = "decimate"
+input = "scans/scan.pts"
+output = "out/scan-quarter.xyz"
+every = 4

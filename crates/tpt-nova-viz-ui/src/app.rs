@@ -1,15 +1,18 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The window and frame loop on tpt-window. Window events become viewer state. Each frame is drawn
 //! on the CPU, with the viewport and the controls in one image, and shown with `present_rgba`.
+use crate::cad::{render_cad_image, Orbit, PendingCad};
 use crate::cloud::PendingCloud;
 use crate::export::{render_content, start_export, ExportContent};
 use crate::gpu::GpuPath;
 use crate::load::PendingLoad;
+use crate::open::{classify, SourceKind};
 use crate::report::write_report;
 use crate::scene::{
     camera, camera_for_bounds, cloud_scene, demo_scene, phantom, slice_count, slice_point_world,
     ViewMode, ViewerState, CLOUD_POINT_BUDGET,
 };
+use crate::session::{read_session, session_path, write_session, Session, SESSION_VERSION};
 use crate::ui::{
     fill_rect, shortcut_overlay, sidebar, status_bar, CANVAS_BG, PANEL_BG, SIDEBAR_W, STATUS_H,
 };
@@ -18,6 +21,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
+use tpt_nova_viz_cad::CadModel;
 use tpt_nova_viz_core::{Aabb, DVec3, RgbaImage, VizResult};
 use tpt_nova_viz_export::ExportHandle;
 use tpt_nova_viz_gui::{open_file, open_folder, Input, Ui, UiState, GAP, ROW};
@@ -26,9 +30,9 @@ use tpt_nova_viz_pointcloud::Octree;
 use tpt_nova_viz_soft::{composite_premultiplied_over, SoftRenderer};
 use tpt_nova_viz_volume::{render_slice, Axis, TransferFunction, Volume};
 use tpt_window::{
-    new_event_loop, ElementState, EventQueue, EventSink, ImeEvent, KeyCode, LogicalSize,
-    ModifiersState, MouseButton, MouseScrollDelta, PollStatus, Window, WindowBuilder, WindowEvent,
-    DEFAULT_CAPACITY,
+    new_event_loop, ElementState, EventQueue, EventSink, ImeEvent, ImeText, KeyCode, LogicalSize,
+    ModifiersState, MouseButton, MouseScrollDelta, PathAssembler, PollStatus, Window,
+    WindowBuilder, WindowEvent, DEFAULT_CAPACITY,
 };
 
 /// Padding inside the sidebar and the status line, in pixels.
@@ -39,8 +43,8 @@ const FRAME_WAIT: Duration = Duration::from_millis(16);
 const PIXELS_PER_LINE: f32 = 40.0;
 
 /// Opens the viewer window and runs until it is closed, or until `frame_limit` frames have been
-/// drawn when one is given.
-pub fn run(frame_limit: Option<u32>) -> Result<(), Box<dyn Error>> {
+/// drawn when one is given. A file given as `open` is opened at start-up, as if it were dropped.
+pub fn run(frame_limit: Option<u32>, open: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
     let mut event_loop = new_event_loop().map_err(|e| e.to_string())?;
     let window = WindowBuilder::new()
         .with_title("tpt-nova-viz")
@@ -48,16 +52,24 @@ pub fn run(frame_limit: Option<u32>) -> Result<(), Box<dyn Error>> {
         .build(&event_loop)
         .map_err(|e| e.to_string())?;
     let mut viewer = Viewer::new(phantom()?);
+    if let Some(path) = open {
+        viewer.open_path(&path);
+    }
     let mut queue = EventQueue::with_capacity(DEFAULT_CAPACITY);
     let mut frames_left = frame_limit;
     loop {
         let status = event_loop.step(&mut EventSink::new(&mut queue), FRAME_WAIT);
         let mut close = false;
         for ev in queue.drain() {
-            if ev.event == WindowEvent::CloseRequested {
-                close = true;
-            } else {
-                viewer.on_event(&ev.event);
+            match &ev.event {
+                WindowEvent::CloseRequested => close = true,
+                WindowEvent::FileDropped { chunk, continued } => {
+                    viewer.on_file_chunk(chunk, *continued)
+                }
+                WindowEvent::FileHovered { .. } => {
+                    viewer.state.status = "Drop a file to open it".into()
+                }
+                _ => viewer.on_event(&ev.event),
             }
         }
         viewer.frame(&window)?;
@@ -120,6 +132,10 @@ struct ViewKey {
     point_size: u32,
     /// Generation of the volume or the point cloud shown, so a new file redraws.
     generation: u64,
+    /// Yaw, pitch and zoom of the CAD view, as bits. Unused for the other views.
+    orbit: [u64; 3],
+    /// Generation of the CAD model shown. Unused for the other views.
+    cad_gen: u64,
 }
 
 /// All viewer state that lives between frames.
@@ -165,6 +181,21 @@ struct Viewer {
     view_key: Option<ViewKey>,
     /// Size of the viewport in pixels, from the last frame.
     viewport_px: (u32, u32),
+    /// The CAD model shown in the CAD view, its generation, and the read in progress.
+    cad: Option<Arc<CadModel>>,
+    cad_gen: u64,
+    cad_loading: Option<PendingCad>,
+    cad_path: String,
+    cad_requested: bool,
+    /// The orbit of the CAD view, and where a drag in the viewport started.
+    orbit: Orbit,
+    drag_from: Option<[f32; 2]>,
+    /// The last file opened, so a session can name it.
+    source: Option<(SourceKind, PathBuf)>,
+    /// The mode a session asked for. It is applied when the session's source has loaded.
+    session_mode: Option<ViewMode>,
+    /// Joins the chunks of a dropped path.
+    drop_path: PathAssembler,
 }
 
 impl Viewer {
@@ -211,7 +242,181 @@ impl Viewer {
             view_img: None,
             view_key: None,
             viewport_px: (1, 1),
+            cad: None,
+            cad_gen: 0,
+            cad_loading: None,
+            cad_path: String::new(),
+            cad_requested: false,
+            orbit: Orbit::default(),
+            drag_from: None,
+            source: None,
+            session_mode: None,
+            drop_path: PathAssembler::new(),
         }
+    }
+
+    /// Adds one chunk of a dropped path. The file opens when the path is complete.
+    fn on_file_chunk(&mut self, chunk: &ImeText, continued: bool) {
+        if let Some(path) = self.drop_path.push(chunk, continued) {
+            self.open_path(Path::new(&path));
+        }
+    }
+
+    /// Opens a file. A volume, point cloud or CAD model starts its read on a worker thread. A
+    /// session file restores its view, then opens its source. Anything else is reported in the
+    /// status line.
+    fn open_path(&mut self, path: &Path) {
+        let Some(kind) = classify(path) else {
+            self.state.status = format!(
+                "Cannot open {}: not a volume, point cloud, CAD model or session",
+                path.display()
+            );
+            return;
+        };
+        if kind == SourceKind::Session {
+            match read_session(path) {
+                Ok(session) => self.apply_session(session),
+                Err(err) => self.state.status = format!("Session failed: {err}"),
+            }
+            return;
+        }
+        let text = path.display().to_string();
+        match kind {
+            SourceKind::Volume => {
+                self.state.dicom_path = text.clone();
+                self.state.load_requested = true;
+            }
+            SourceKind::Points => {
+                self.state.cloud_path = text.clone();
+                self.state.cloud_requested = true;
+            }
+            SourceKind::Cad => {
+                self.cad_path = text.clone();
+                self.cad_requested = true;
+            }
+            SourceKind::Session => unreachable!("session files are handled above"),
+        }
+        self.source = Some((kind, path.to_path_buf()));
+        self.state.status = format!("Opening {text} ...");
+    }
+
+    /// Restores the view a session saved, then opens its source. A session that names another
+    /// session, or a file the viewer does not read, is refused, so sessions cannot loop.
+    fn apply_session(&mut self, session: Session) {
+        let Some(mode) = parse_mode(&session.mode) else {
+            self.state.status = format!("Session names an unknown view {:?}", session.mode);
+            return;
+        };
+        let source = Path::new(&session.source);
+        match classify(source) {
+            Some(SourceKind::Session) | None => {
+                self.state.status = format!("Session source {} cannot be opened", session.source);
+                return;
+            }
+            Some(_) => {}
+        }
+        self.state.window = session.window;
+        self.state.level = session.level;
+        self.state.point_size = session.point_size;
+        self.orbit = Orbit {
+            yaw: session.yaw,
+            pitch: session.pitch,
+            zoom: session.zoom,
+        };
+        self.session_mode = Some(mode);
+        self.open_path(source);
+    }
+
+    /// Writes a session beside the source that is open: its name with `.nviz.json` added.
+    fn save_session(&mut self) {
+        let Some((kind, source)) = self.source.clone() else {
+            self.state.status = "Open a model before saving a session".into();
+            return;
+        };
+        let session = Session {
+            version: SESSION_VERSION,
+            source: source.display().to_string(),
+            kind: kind_name(kind).into(),
+            mode: mode_name(self.state.mode).into(),
+            window: self.state.window,
+            level: self.state.level,
+            point_size: self.state.point_size,
+            yaw: self.orbit.yaw,
+            pitch: self.orbit.pitch,
+            zoom: self.orbit.zoom,
+        };
+        let path = session_path(&source);
+        self.state.status = match write_session(&path, &session) {
+            Ok(()) => format!("Saved session {}", path.display()),
+            Err(err) => format!("Session save failed: {err}"),
+        };
+    }
+
+    /// Starts the CAD read when one was asked for, and takes the model when it is ready.
+    fn update_cad(&mut self) {
+        if self.cad_requested {
+            self.cad_requested = false;
+            if self.cad_loading.is_some() {
+                self.state.status = "A CAD model is already loading".into();
+            } else {
+                self.state.status = format!("Loading {} ...", self.cad_path.trim());
+                self.cad_loading = Some(PendingCad::spawn(&self.cad_path));
+            }
+        }
+        let finished = self.cad_loading.as_ref().and_then(PendingCad::poll);
+        let Some(result) = finished else {
+            return;
+        };
+        self.cad_loading = None;
+        match result {
+            Ok(model) => {
+                let triangles = model.triangle_count();
+                self.cad = Some(Arc::new(model));
+                self.cad_gen += 1;
+                // A model opened by hand is framed from the default orbit. A session keeps the
+                // orbit it saved.
+                if self.session_mode.is_none() {
+                    self.orbit = Orbit::default();
+                }
+                self.state.mode = self.session_mode.take().unwrap_or(ViewMode::Cad);
+                self.state.status = format!("Loaded {triangles} triangles");
+            }
+            Err(err) => self.state.status = format!("CAD load failed: {err}"),
+        }
+    }
+
+    /// Orbits and zooms the CAD view from the pointer. A drag that starts in the viewport turns
+    /// the model, and the wheel zooms while the pointer is over the viewport.
+    fn update_orbit(&mut self, vw: u32, vh: u32) {
+        if self.state.mode != ViewMode::Cad {
+            self.drag_from = None;
+            return;
+        }
+        let p = self.input.pos;
+        let in_view = p[0] >= SIDEBAR_W as f32
+            && p[0] < (SIDEBAR_W + vw) as f32
+            && p[1] >= 0.0
+            && p[1] < vh as f32;
+        // A press always sets the drag's start, so a press outside the viewport drags nothing.
+        if self.input.pressed {
+            self.drag_from = in_view.then_some(p);
+        }
+        if !self.input.down {
+            self.drag_from = None;
+        }
+        if let Some(from) = self.drag_from {
+            self.orbit.drag(p[0] - from[0], p[1] - from[1]);
+            self.drag_from = Some(p);
+        }
+        if in_view && self.input.scroll != 0.0 {
+            self.orbit.zoom_by(self.input.scroll);
+        }
+    }
+
+    /// Draws the CAD model from the orbit camera, over the canvas colour. With no model it shows
+    /// the canvas alone.
+    fn render_cad_view(&mut self, vw: u32, vh: u32) -> VizResult<RgbaImage> {
+        render_cad_image(self.cad.as_deref(), self.orbit, vw, vh)
     }
 
     /// Records one window event as pointer or text input, or as a keyboard shortcut.
@@ -266,6 +471,9 @@ impl Viewer {
             KeyCode::V if !ctrl => self.state.mode = ViewMode::Volume,
             KeyCode::P if !ctrl => self.state.mode = ViewMode::Points,
             KeyCode::S if !ctrl => self.state.mode = ViewMode::Slice,
+            KeyCode::S if ctrl => self.save_session(),
+            KeyCode::C if !ctrl => self.state.mode = ViewMode::Cad,
+            KeyCode::R if !ctrl => self.orbit = Orbit::default(),
             KeyCode::Z if ctrl && shift => self.state.redo_requested = true,
             KeyCode::Z if ctrl => self.state.undo_requested = true,
             KeyCode::Y if ctrl => self.state.redo_requested = true,
@@ -292,6 +500,8 @@ impl Viewer {
         self.state.volume_dims = Some(self.volume_cpu.dims);
         self.state.volume_spacing_m = Some(self.volume_cpu.spacing.to_array());
         self.update_load();
+        self.update_cad();
+        self.update_orbit(vw, vh);
         self.update_viewport(vw, vh);
         self.update_export();
         self.process_measure();
@@ -502,6 +712,20 @@ impl Viewer {
             } else {
                 self.cloud_gen
             },
+            orbit: if state.mode == ViewMode::Cad {
+                [
+                    self.orbit.yaw.to_bits(),
+                    self.orbit.pitch.to_bits(),
+                    self.orbit.zoom.to_bits(),
+                ]
+            } else {
+                [0; 3]
+            },
+            cad_gen: if state.mode == ViewMode::Cad {
+                self.cad_gen
+            } else {
+                0
+            },
         };
         if self.view_key.as_ref() == Some(&key) && self.view_img.is_some() {
             return;
@@ -556,6 +780,7 @@ impl Viewer {
                     )
                 }
             },
+            ViewMode::Cad => self.render_cad_view(vw, vh),
             ViewMode::Slice => unreachable!("the slice view has its own image"),
         }
     }
@@ -634,7 +859,7 @@ impl Viewer {
                 self.state.status = format!("Loaded {} points", octree.points().len());
                 self.cloud = Some((Arc::new(octree), bounds));
                 self.cloud_gen += 1;
-                self.state.mode = ViewMode::Points;
+                self.state.mode = self.session_mode.take().unwrap_or(ViewMode::Points);
             }
             Err(err) => self.state.status = format!("Point cloud load failed: {err}"),
         }
@@ -787,6 +1012,7 @@ impl Viewer {
                 let [nx, ny, nz] = volume.dims;
                 self.volume_cpu = Arc::new(volume);
                 self.volume_gen += 1;
+                self.state.mode = self.session_mode.take().unwrap_or(ViewMode::Volume);
                 // The slice image was drawn from the old volume.
                 self.slice_key = None;
                 format!("Loaded {nx} x {ny} x {nz} voxels")
@@ -803,8 +1029,13 @@ impl Viewer {
             if self.export.is_some() {
                 self.state.status = "An export is already running".into();
             } else {
-                let content =
-                    ExportContent::for_view(&self.state, &self.volume_cpu, self.cloud.as_ref());
+                let content = ExportContent::for_view(
+                    &self.state,
+                    &self.volume_cpu,
+                    self.cloud.as_ref(),
+                    self.cad.as_ref(),
+                    self.orbit,
+                );
                 let scale = self.state.export_scale.max(1);
                 let width = self.viewport_px.0 * scale;
                 let height = self.viewport_px.1 * scale;
@@ -832,9 +1063,152 @@ impl Viewer {
     }
 }
 
+/// The word a session file uses for a view mode.
+fn mode_name(mode: ViewMode) -> &'static str {
+    match mode {
+        ViewMode::Volume => "volume",
+        ViewMode::Points => "points",
+        ViewMode::Slice => "slice",
+        ViewMode::Cad => "cad",
+    }
+}
+
+fn parse_mode(word: &str) -> Option<ViewMode> {
+    Some(match word {
+        "volume" => ViewMode::Volume,
+        "points" => ViewMode::Points,
+        "slice" => ViewMode::Slice,
+        "cad" => ViewMode::Cad,
+        _ => return None,
+    })
+}
+
+/// The word a session file uses for a source kind.
+fn kind_name(kind: SourceKind) -> &'static str {
+    match kind {
+        SourceKind::Volume => "volume",
+        SourceKind::Points => "points",
+        SourceKind::Cad => "cad",
+        SourceKind::Session => "session",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bracket() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/bracket.obj")
+    }
+
+    #[test]
+    fn a_cad_model_is_drawn_over_the_background() {
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.cad = Some(Arc::new(tpt_nova_viz_cad::load_cad(&bracket()).unwrap()));
+        viewer.state.mode = ViewMode::Cad;
+        let img = viewer.render_cad_view(160, 120).unwrap();
+        let mut background = 0usize;
+        for y in 0..img.height {
+            for x in 0..img.width {
+                if img.get(x, y) == CANVAS_BG {
+                    background += 1;
+                }
+            }
+        }
+        let total = (img.width * img.height) as usize;
+        assert!(background > 0, "the background shows around the model");
+        assert!(background < total, "the model covers part of the image");
+    }
+
+    #[test]
+    fn dragging_in_the_viewport_orbits_and_wheel_zooms() {
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.state.mode = ViewMode::Cad;
+        let start = viewer.orbit;
+        viewer.input.pos = [SIDEBAR_W as f32 + 10.0, 10.0];
+        viewer.input.pressed = true;
+        viewer.input.down = true;
+        viewer.update_orbit(200, 100);
+        viewer.input.pressed = false;
+        viewer.input.pos = [SIDEBAR_W as f32 + 40.0, 10.0];
+        viewer.update_orbit(200, 100);
+        assert_ne!(viewer.orbit.yaw, start.yaw, "the drag turned the view");
+
+        // A drag that starts on the sidebar does not turn the model.
+        viewer.input.down = false;
+        viewer.end_frame_input();
+        let before = viewer.orbit;
+        viewer.input.pos = [10.0, 10.0];
+        viewer.input.pressed = true;
+        viewer.input.down = true;
+        viewer.update_orbit(200, 100);
+        viewer.input.pos = [60.0, 10.0];
+        viewer.update_orbit(200, 100);
+        assert_eq!(viewer.orbit, before);
+
+        viewer.input = Input::default();
+        viewer.input.pos = [SIDEBAR_W as f32 + 10.0, 10.0];
+        viewer.input.scroll = 2.0;
+        viewer.update_orbit(200, 100);
+        assert!(viewer.orbit.zoom < 1.0, "scrolling up zooms in");
+    }
+
+    #[test]
+    fn a_session_restores_the_view_and_its_source() {
+        let dir = std::env::temp_dir().join("tpt-nova-viz-app-session");
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("session-source.obj");
+        std::fs::copy(bracket(), &source).unwrap();
+
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.open_path(&source);
+        assert!(viewer.cad_requested);
+        viewer.state.mode = ViewMode::Cad;
+        viewer.orbit = Orbit {
+            yaw: 0.25,
+            pitch: -0.4,
+            zoom: 1.5,
+        };
+        viewer.save_session();
+        let saved = dir.join("session-source.obj.nviz.json");
+        assert!(saved.exists(), "{}", viewer.state.status);
+
+        let mut again = Viewer::new(phantom().unwrap());
+        again.open_path(&saved);
+        assert_eq!(again.orbit.yaw, 0.25);
+        assert_eq!(again.orbit.zoom, 1.5);
+        assert_eq!(again.session_mode, Some(ViewMode::Cad));
+        assert!(again.cad_requested);
+        assert!(again.cad_path.ends_with("session-source.obj"));
+    }
+
+    #[test]
+    fn a_session_cannot_name_another_session() {
+        let dir = std::env::temp_dir().join("tpt-nova-viz-app-session");
+        std::fs::create_dir_all(&dir).unwrap();
+        let looping = dir.join("looping.nviz.json");
+        let session = Session {
+            version: SESSION_VERSION,
+            source: looping.display().to_string(),
+            kind: "cad".into(),
+            mode: "cad".into(),
+            window: 1.0,
+            level: 0.5,
+            point_size: 1.5,
+            yaw: 0.0,
+            pitch: 0.0,
+            zoom: 1.0,
+        };
+        write_session(&looping, &session).unwrap();
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.open_path(&looping);
+        assert!(
+            viewer.state.status.contains("cannot be opened"),
+            "{}",
+            viewer.state.status
+        );
+        assert!(!viewer.cad_requested);
+    }
 
     #[test]
     fn letters_switch_the_view_unless_a_field_has_focus() {

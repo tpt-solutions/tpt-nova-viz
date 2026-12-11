@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! Saves the viewer's current view to an image file at any size. The export draws on the CPU, in
 //! a worker thread, so it needs no GPU and does not stall the window.
+use crate::cad::{render_cad_image, Orbit};
 use crate::scene::{
     camera, camera_for_bounds, cloud_scene, demo_scene, volume_camera, volume_options, ViewMode,
     ViewerState, CLOUD_POINT_BUDGET,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
+use tpt_nova_viz_cad::CadModel;
 use tpt_nova_viz_core::Aabb;
 use tpt_nova_viz_core::{RgbaImage, VizError, VizResult};
 use tpt_nova_viz_export::{spawn_export, write_image, ExportHandle};
@@ -23,6 +25,8 @@ pub enum ExportContent {
     Volume(Arc<Volume>, ViewerState),
     /// One slice at the volume's own resolution. The export size setting does not apply.
     Slice(Arc<Volume>, ViewerState),
+    /// The CAD model from the orbit camera. With no model loaded, the export is the canvas.
+    Cad(Option<Arc<CadModel>>, Orbit),
 }
 
 impl ExportContent {
@@ -31,6 +35,8 @@ impl ExportContent {
         state: &ViewerState,
         volume: &Arc<Volume>,
         cloud: Option<&(Arc<Octree>, Aabb)>,
+        cad: Option<&Arc<CadModel>>,
+        orbit: Orbit,
     ) -> Self {
         match state.mode {
             ViewMode::Points => match cloud {
@@ -39,6 +45,7 @@ impl ExportContent {
             },
             ViewMode::Volume => Self::Volume(Arc::clone(volume), state.clone()),
             ViewMode::Slice => Self::Slice(Arc::clone(volume), state.clone()),
+            ViewMode::Cad => Self::Cad(cad.cloned(), orbit),
         }
     }
 }
@@ -104,6 +111,9 @@ pub fn render_content(content: &ExportContent, width: u32, height: u32) -> VizRe
             let (params, view) = volume_request(volume, state, &lut);
             SoftRenderer::new().render_volume(&params, &view, width, height)
         }
+        ExportContent::Cad(model, orbit) => {
+            render_cad_image(model.as_deref(), *orbit, width, height)
+        }
     }
 }
 
@@ -151,14 +161,26 @@ mod tests {
     #[test]
     fn zero_sized_export_is_rejected() {
         let volume = Arc::new(phantom().unwrap());
-        let content = ExportContent::for_view(&ViewerState::default(), &volume, None);
+        let content = ExportContent::for_view(
+            &ViewerState::default(),
+            &volume,
+            None,
+            None,
+            crate::cad::Orbit::default(),
+        );
         assert!(start_export(content, 0, 64, "unused.png").is_err());
     }
 
     #[test]
     fn volume_export_at_a_larger_size_is_written_as_a_png() {
         let volume = Arc::new(phantom().unwrap());
-        let content = ExportContent::for_view(&ViewerState::default(), &volume, None);
+        let content = ExportContent::for_view(
+            &ViewerState::default(),
+            &volume,
+            None,
+            None,
+            crate::cad::Orbit::default(),
+        );
         let dir = std::env::temp_dir().join(format!("tpt-ui-export-vol-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("volume.png");
@@ -181,7 +203,8 @@ mod tests {
             mode: ViewMode::Points,
             ..Default::default()
         };
-        let content = ExportContent::for_view(&state, &volume, None);
+        let content =
+            ExportContent::for_view(&state, &volume, None, None, crate::cad::Orbit::default());
         let dir = std::env::temp_dir().join(format!("tpt-ui-export-pts-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("points.png");

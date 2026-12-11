@@ -26,23 +26,31 @@ tpt-nova-viz diff <old-cad-file> <new-cad-file>
 tpt-nova-viz render <volume-file-or-dicom-folder> <out.png|out.jpg>
                     [--axis axial|coronal|sagittal] [--index N]
                     [--window W] [--level L]
-tpt-nova-viz mcp
+tpt-nova-viz render <cad-file-or-point-cloud> <out.png|out.jpg>
+                    [--view front|top|iso] [--size WxH]
+tpt-nova-viz decimate <cloud.las|pts|xyz> <out.xyz|out.pts> [--every N]
+tpt-nova-viz completions <bash|zsh|powershell>
+tpt-nova-viz run <job.toml>
+tpt-nova-viz mcp [--root DIR]...
 ```
 
 | Command | What it does |
 |---|---|
-| `info` | Describes a point cloud (LAS, PTS, XYZ, E57), a CAD model (OBJ, STL, glTF, GLB, STEP, IFC), a volume (NRRD) or a DICOM folder: counts, bounds and spacing. |
+| `info` | Describes a point cloud (LAS, PTS, XYZ, E57), a CAD model (OBJ, STL, glTF, GLB, STEP, IFC), a volume (NRRD) or a DICOM folder: counts, bounds and spacing. `--json` prints the same as JSON. |
 | `measure` | Distance between two points, or surface area or enclosed volume of a CAD model. |
 | `convert` | Writes OBJ, binary STL, glTF or GLB, chosen by the output extension. |
 | `diff` | Compares two revisions of a CAD file. Parts are matched by assembly path and reported as added, removed, changed or unchanged. |
-| `render` | Renders one slice of a volume to PNG or JPEG. |
-| `mcp` | Serves the five tools above over stdio as an MCP server. |
+| `render` | Renders one slice of a volume to PNG or JPEG. For a CAD model or point cloud, draws a standard `front`, `top` or `iso` view at `--size WxH` (default 800x600). |
+| `decimate` | Writes every N-th point of a point cloud to XYZ or PTS (`--every N`). |
+| `completions` | Prints shell completion for bash, zsh or PowerShell. |
+| `run` | Runs a batch job: a TOML file of `[[step]]` tables, each taking a command's arguments as keys. All steps are checked before the first runs. The first failure stops the job, and the output of earlier steps is kept. See `templates/headless-batch/`. |
+| `mcp` | Serves the MCP tools (below) over stdio. Tools may read and write only under the `--root` folders; the default is the current folder. |
 
 Units: `--units` takes `mm`, `cm`, `m`, `in` or `ft` (default `mm`). Files carry no unit, so the numbers are what you say they are.
 
 Render: slice values are normalised to 0..1 over the volume's range before windowing, so `--window` and `--level` are fractions of that range. The default is window 1.0, level 0.5 (the full range). `--index` defaults to the middle slice.
 
-Point clouds support `info` only. Coordinates are reported as stored in the file.
+Point clouds support `info`, `render` and `decimate`. Coordinates are reported as stored in the file.
 
 ### Examples
 
@@ -59,7 +67,7 @@ Exit status is 0 on success. A usage error (unknown command, wrong arguments, ba
 
 ## MCP server
 
-`tpt-nova-viz mcp` reads JSON-RPC messages from stdin, one per line, and writes replies to stdout. It implements `initialize`, `ping`, `tools/list` and `tools/call`. Notifications get no reply.
+`tpt-nova-viz mcp` reads JSON-RPC messages from stdin, one per line, and writes replies to stdout. It implements `initialize`, `ping`, `tools/list`, `tools/call`, `resources/list` and `resources/read`. Notifications get no reply.
 
 Tools and their arguments:
 
@@ -69,7 +77,12 @@ Tools and their arguments:
 | `measure` | `path`, `kind` (`distance`, `area` or `volume`), `points` (two `x,y,z` strings for distance), `units` (default `mm`) |
 | `convert` | `input`, `output` |
 | `diff` | `old`, `new` |
-| `render` | `input`, `output`, `axis` (default `axial`), `index`, `window` (default 1.0), `level` (default 0.5) |
+| `render` | `input`, `output`, `axis` (default `axial`), `index`, `window` (default 1.0), `level` (default 0.5); for CAD and point clouds, `view` and `size` instead |
+| `screenshot` | `input`, `output`, `view` (`front`, `top` or `iso`, default `iso`), `size` (default `800x600`). A headless render of the file, not a capture of a live window. |
+| `annotate` | `path`, `point` (`x,y,z` in the model's units), `text` (up to 500 characters), `annotations` (JSON sidecar, created if missing). The model file is not changed. |
+| `run_job` | `path` (a job file). Every path a step names must be inside the roots, and nothing runs if one is not. |
+
+Bundled sample files are resources under `tpt-nova-viz://samples/`; `resources/read` returns a listed name and nothing else.
 
 A tool that fails returns an error inside its result (`isError`), not a protocol error, so the agent can read the message and retry.
 
