@@ -98,10 +98,10 @@ at your option.
 
 ### Dependency policy (differs from spec.txt)
 
-`spec.txt` v0.1 states "MIT only" with Apache-2.0-only dependencies banned. This project is instead dual-licensed `MIT OR Apache-2.0`, and the dependency policy is relaxed accordingly:
+`spec.txt` v0.1 states "MIT only", and that rule still applies to dependencies. Apache-2.0-only dependencies are banned. A dual `MIT OR Apache-2.0` crate is accepted through its MIT option.
 
-- **Allowed:** MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, BSL-1.0
-- **Banned:** GPL, AGPL, LGPL, MPL, SSPL
+- **Allowed:** MIT, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, Unicode-3.0
+- **Banned:** Apache-2.0 on its own, GPL, AGPL, LGPL, MPL, SSPL
 - Video encoding: no linked ffmpeg bindings; MP4 export shells out to an external `ffmpeg` binary.
 
 Enforced with `cargo-deny`.
