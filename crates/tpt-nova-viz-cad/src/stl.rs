@@ -24,8 +24,9 @@ fn is_binary(b: &[u8]) -> bool {
     if b.len() < 84 {
         return false;
     }
-    let n = u32::from_le_bytes([b[80], b[81], b[82], b[83]]) as usize;
-    b.len() == 84 + 50 * n
+    // Computed in u64: `84 + 50 * n` overflows a 32-bit usize (wasm32) for large `n`.
+    let n = u32::from_le_bytes([b[80], b[81], b[82], b[83]]) as u64;
+    b.len() as u64 == 84 + 50 * n
 }
 
 fn read_vec(b: &[u8], at: usize) -> Vec3 {
@@ -164,5 +165,16 @@ mod tests {
     #[test]
     fn empty_ascii_is_rejected() {
         assert!(parse_stl(b"solid nothing\nendsolid nothing\n").is_err());
+    }
+
+    #[test]
+    fn huge_facet_count_with_short_body_is_not_binary() {
+        // The header claims u32::MAX facets but the body is empty. Before the fix the
+        // expected length overflowed a 32-bit usize on wasm32; it must now just be
+        // "not binary", without a panic or an out-of-bounds read.
+        let mut b = vec![0u8; 84];
+        b[80..84].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(!is_binary(&b));
+        assert!(parse_stl(&b).is_err());
     }
 }

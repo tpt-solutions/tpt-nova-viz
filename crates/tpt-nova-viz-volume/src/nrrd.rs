@@ -90,18 +90,19 @@ pub fn load_nrrd(bytes: &[u8]) -> VizResult<Volume> {
                     return Err(VizError::Unsupported(format!("NRRD type {other:?}")));
                 }
             };
-            if !little && width > 1 {
-                let swapped: Vec<u8> = body
-                    .chunks_exact(width)
-                    .flat_map(|c| c.iter().rev().copied())
-                    .collect();
-                return load_raw(&swapped, dims, spacing, format);
-            }
-            let n = dims.iter().product::<usize>() * width;
+            // Check the size before any copy, so a header cannot force a large allocation.
+            let n = nrrd_byte_len(dims, width)?;
             if body.len() < n {
                 return Err(VizError::Format(
                     "NRRD data shorter than sizes imply".into(),
                 ));
+            }
+            if !little && width > 1 {
+                let swapped: Vec<u8> = body[..n]
+                    .chunks_exact(width)
+                    .flat_map(|c| c.iter().rev().copied())
+                    .collect();
+                return load_raw(&swapped, dims, spacing, format);
             }
             load_raw(&body[..n], dims, spacing, format)
         }
@@ -121,6 +122,17 @@ pub fn load_nrrd(bytes: &[u8]) -> VizResult<Volume> {
 }
 
 /// Returns `(header_end, data_start)`: the header is `bytes[..header_end]` and data begins at `data_start`.
+/// Byte count of `dims` samples of `width` bytes each. Rejects zero sizes and overflow,
+/// so a hostile `sizes:` line cannot wrap around the length check.
+fn nrrd_byte_len(dims: [usize; 3], width: usize) -> VizResult<usize> {
+    if dims.contains(&0) {
+        return Err(VizError::Format("NRRD sizes must be positive".into()));
+    }
+    dims.iter()
+        .try_fold(width, |acc, &d| acc.checked_mul(d))
+        .ok_or_else(|| VizError::Format("NRRD sizes overflow".into()))
+}
+
 fn find_header_end(bytes: &[u8]) -> Option<(usize, usize)> {
     let mut i = 0;
     while i < bytes.len() {
@@ -158,6 +170,15 @@ mod tests {
         let ascii =
             b"NRRD0004\ntype: float\ndimension: 3\nsizes: 2 1 1\nencoding: ascii\n\n1.5 2.5\n";
         assert_eq!(load_nrrd(ascii).unwrap().data, vec![1.5, 2.5]);
+    }
+
+    #[test]
+    fn huge_or_zero_sizes_are_rejected_without_panic() {
+        // Product of the sizes overflows usize; the header must be refused, not wrapped.
+        let huge = b"NRRD0004\ntype: uchar\ndimension: 3\nsizes: 4294967295 4294967295 4294967295\nencoding: raw\nendian: little\n\nxx";
+        assert!(matches!(load_nrrd(huge), Err(VizError::Format(_))));
+        let zero = b"NRRD0004\ntype: uchar\ndimension: 3\nsizes: 0 1 1\nencoding: raw\nendian: little\n\nxx";
+        assert!(matches!(load_nrrd(zero), Err(VizError::Format(_))));
     }
 
     #[test]

@@ -20,7 +20,7 @@ CAD mesh parsing and assembly tools for [tpt-nova-viz](../../README.md).
 ## Rendering
 
 - **CPU**: `render_model` is a software renderer: z-buffered, flat-shaded triangles with the Phong or PBR model from `material_model`. It has no textures, shadows or anti-aliasing. Triangles with a vertex at or behind the eye are skipped rather than clipped, so keep the camera outside the model.
-- **GPU** (feature `render`): `cad_scene` (and `cad_world_scene` for a whole ECS world) builds a `tpt_nova_viz_render::Scene`, with `Shading::Pbr` or `Shading::Lambert`. Each triangle carries its material's metallic and roughness, so the GPU PBR shader matches `PbrModel`. `cad_render_system` draws the world's CAD models through a `ViewParams` and returns the frame as an `RgbaImage`.
+- **Render** (feature `render`): `cad_scene` (and `cad_world_scene` for a whole ECS world) builds a `tpt_nova_viz_soft::Scene`, with `Shading::Pbr` or `Shading::Lambert`. Each triangle carries its material's metallic and roughness, so the PBR shading matches `PbrModel`. `cad_render_system` draws the world's CAD models through a `ViewParams` and returns the frame as an `RgbaImage`.
 
 ## Not yet implemented
 
@@ -36,7 +36,7 @@ Tracked in [TODO.md](../../TODO.md) under Phase 2.
 cargo test -p tpt-nova-viz-cad
 ```
 
-Golden fixtures are in `tests/fixtures/`: `cube.obj`, `plate.gltf` and `cube_tessellated.stp`. GPU tests need an adapter, as described in `tpt-nova-viz-render`.
+Golden fixtures are in `tests/fixtures/`: `cube.obj`, `plate.gltf` and `cube_tessellated.stp`. The render tests use the CPU renderer and need no GPU.
 
 ## Part of tpt-nova-viz
 

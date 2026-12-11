@@ -41,6 +41,25 @@ fn fmt_err(msg: impl Into<String>) -> VizError {
     VizError::Format(msg.into())
 }
 
+/// Joins an external file reference (a glTF buffer URI or an OBJ `mtllib` name) to the model's
+/// folder. Absolute paths, drive or scheme prefixes and `..` are refused, so a model cannot make
+/// the loader read files outside its own folder.
+pub(crate) fn join_relative(dir: &Path, uri: &str) -> VizResult<std::path::PathBuf> {
+    use std::path::Component;
+    let path = Path::new(uri);
+    let escapes = uri.contains(':')
+        || path.has_root()
+        || path
+            .components()
+            .any(|c| !matches!(c, Component::Normal(_) | Component::CurDir));
+    if escapes {
+        return Err(fmt_err(format!(
+            "external path {uri:?} must be a relative path inside the model's folder"
+        )));
+    }
+    Ok(dir.join(path))
+}
+
 /// Parses a `.gltf` (JSON) or `.glb` (binary) file. `base_dir` resolves external buffers.
 pub fn parse_gltf(bytes: &[u8], base_dir: Option<&Path>) -> VizResult<CadParts> {
     let (json_bytes, glb_bin): (&[u8], Option<&[u8]>) = if bytes.starts_with(GLB_MAGIC) {
@@ -98,10 +117,17 @@ pub fn parse_gltf(bytes: &[u8], base_dir: Option<&Path>) -> VizResult<CadParts> 
         doc: &'a Value,
         buffers: &'a [Vec<u8>],
     }
+    /// Longest node chain accepted. A cycle or a very deep hierarchy stops here, instead of
+    /// overflowing the stack.
+    const MAX_NODE_DEPTH: usize = 256;
+    /// Most node instances accepted. A DAG shared many times over can expand exponentially.
+    const MAX_NODE_INSTANCES: usize = 1_000_000;
+
     #[allow(clippy::too_many_arguments)]
     fn visit(
         w: &Walk<'_>,
         gi: usize,
+        depth: usize,
         parent_world: Mat4,
         parent_cad: Option<usize>,
         parts: &mut CadParts,
@@ -109,6 +135,16 @@ pub fn parse_gltf(bytes: &[u8], base_dir: Option<&Path>) -> VizResult<CadParts> 
         default_material: &mut Option<usize>,
         node_map: &mut HashMap<usize, usize>,
     ) -> VizResult<()> {
+        if depth > MAX_NODE_DEPTH {
+            return Err(fmt_err(format!(
+                "node hierarchy deeper than {MAX_NODE_DEPTH} (cycle or nesting too deep)"
+            )));
+        }
+        if parts.nodes.len() >= MAX_NODE_INSTANCES {
+            return Err(fmt_err(format!(
+                "more than {MAX_NODE_INSTANCES} node instances"
+            )));
+        }
         let gn = w
             .gltf_nodes
             .get(gi)
@@ -178,6 +214,7 @@ pub fn parse_gltf(bytes: &[u8], base_dir: Option<&Path>) -> VizResult<CadParts> 
                 visit(
                     w,
                     ci as usize,
+                    depth + 1,
                     world,
                     Some(cad_index),
                     parts,
@@ -199,6 +236,7 @@ pub fn parse_gltf(bytes: &[u8], base_dir: Option<&Path>) -> VizResult<CadParts> 
         visit(
             &walk,
             root,
+            0,
             Mat4::IDENTITY,
             None,
             &mut parts,
@@ -257,7 +295,7 @@ fn load_buffers(
                         "external buffer {uri:?} without a base directory"
                     ))
                 })?;
-                std::fs::read(dir.join(uri))?
+                std::fs::read(join_relative(dir, uri)?)?
             }
             None if i == 0 => glb_bin
                 .ok_or_else(|| fmt_err("buffer without uri and no GLB binary chunk"))?
@@ -489,6 +527,25 @@ fn read_indices(doc: &Value, buffers: &[Vec<u8>], accessor: usize) -> VizResult<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn external_references_stay_inside_the_model_folder() {
+        let dir = Path::new("models");
+        assert!(join_relative(dir, "part.bin").is_ok());
+        assert!(join_relative(dir, "sub/part.bin").is_ok());
+        assert!(join_relative(dir, "../secret.bin").is_err());
+        assert!(join_relative(dir, "sub/../../secret.bin").is_err());
+        assert!(join_relative(dir, "/etc/passwd").is_err());
+        assert!(join_relative(dir, "C:/Windows/win.ini").is_err());
+        assert!(join_relative(dir, "file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn self_referencing_node_is_an_error_not_a_stack_overflow() {
+        let json =
+            br#"{"asset":{"version":"2.0"},"scenes":[{"nodes":[0]}],"nodes":[{"children":[0]}]}"#;
+        assert!(parse_gltf(json, None).is_err());
+    }
 
     #[test]
     fn base64_known_vectors() {

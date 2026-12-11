@@ -2,9 +2,9 @@
 
 CPU software renderer for [tpt-nova-viz](../../README.md). It draws points, lines, depth-tested triangles, screen-space triangles, text glyphs and volumes into an RGBA image, with no GPU, no shader compiler and no `unsafe` code.
 
-Use it wherever a frame is needed without a GPU: headless exports, CI, and the point cloud, CAD and annotation `render` features. The wgpu renderer in `tpt-nova-viz-render` follows the same conventions and is tested against this one; the desktop viewer uses the GPU path.
+This is the only renderer in the workspace. It is the default path for headless exports, CI, the desktop viewer (`tpt-nova-viz-ui`), and the point cloud, CAD and annotation `render` features. The optional Vulkan volume path in `tpt-nova-viz-gpu` is the one exception, and it is off by default.
 
-This crate is `publish = false`. It is an internal dependency of `tpt-nova-viz-render`, `tpt-nova-viz-export`, `tpt-nova-viz-ui` and the feature-gated render systems in the subsystem crates.
+This crate is `publish = false`. It is an internal dependency of `tpt-nova-viz-export`, `tpt-nova-viz-gui`, `tpt-nova-viz-ui` and the feature-gated render systems in the subsystem crates.
 
 ## Usage
 

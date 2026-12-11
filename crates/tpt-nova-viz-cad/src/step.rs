@@ -66,7 +66,12 @@ pub(crate) struct Entity {
 struct Lexer<'a> {
     s: &'a [u8],
     pos: usize,
+    /// Current `(` nesting. Bounded by `MAX_NEST_DEPTH` so a hostile file cannot overflow the stack.
+    depth: usize,
 }
+
+/// Deepest parenthesis nesting accepted. Real STEP files nest a few levels at most.
+const MAX_NEST_DEPTH: usize = 128;
 
 pub(crate) fn perr(msg: impl Into<String>) -> VizError {
     VizError::Format(format!("STEP: {}", msg.into()))
@@ -224,8 +229,23 @@ impl<'a> Lexer<'a> {
         }
     }
 
+    /// Runs a nested-list parser, refusing nesting deeper than `MAX_NEST_DEPTH`.
+    fn nested<T>(&mut self, body: fn(&mut Self) -> VizResult<T>) -> VizResult<T> {
+        if self.depth >= MAX_NEST_DEPTH {
+            return Err(perr(format!("nesting deeper than {MAX_NEST_DEPTH}")));
+        }
+        self.depth += 1;
+        let r = body(self);
+        self.depth -= 1;
+        r
+    }
+
     /// Body of a complex entity: typed parts separated by whitespace, e.g. `(A() B(1,2))`.
     fn complex_parts(&mut self) -> VizResult<Vec<Param>> {
+        self.nested(Self::complex_parts_body)
+    }
+
+    fn complex_parts_body(&mut self) -> VizResult<Vec<Param>> {
         self.expect(b'(')?;
         let mut parts = Vec::new();
         loop {
@@ -242,6 +262,10 @@ impl<'a> Lexer<'a> {
     }
 
     fn list(&mut self) -> VizResult<Vec<Param>> {
+        self.nested(Self::list_body)
+    }
+
+    fn list_body(&mut self) -> VizResult<Vec<Param>> {
         self.expect(b'(')?;
         let mut items = Vec::new();
         if self.peek() == Some(b')') {
@@ -276,7 +300,11 @@ pub(crate) struct StepFile {
 
 impl StepFile {
     pub(crate) fn parse(bytes: &[u8]) -> VizResult<Self> {
-        let mut lx = Lexer { s: bytes, pos: 0 };
+        let mut lx = Lexer {
+            s: bytes,
+            pos: 0,
+            depth: 0,
+        };
         lx.keyword(b"ISO-10303-21")?;
         lx.expect(b';')?;
 
@@ -477,8 +505,10 @@ pub(crate) fn build_mesh(points: &[DVec3], tris: &[[i64; 3]]) -> VizResult<CadMe
     let mut indices = Vec::with_capacity(tris.len() * 3);
     for t in tris {
         for &i in t {
-            let idx = usize::try_from(i - 1)
-                .ok()
+            // `checked_sub`: `i` comes from the file, and `i - 1` panics for `i64::MIN`.
+            let idx = i
+                .checked_sub(1)
+                .and_then(|k| usize::try_from(k).ok())
                 .filter(|&k| k < points.len())
                 .ok_or_else(|| perr(format!("triangle index {i} is out of range")))?;
             indices.push(idx as u32);
@@ -903,10 +933,39 @@ END-ISO-10303-21;
     }
 
     #[test]
+    fn deeply_nested_parameters_are_an_error_not_a_stack_overflow() {
+        let mut deep = vec![b'('; 10_000];
+        deep.extend(std::iter::repeat_n(b')', 10_000));
+        let mut lx = Lexer {
+            s: &deep,
+            pos: 0,
+            depth: 0,
+        };
+        assert!(lx.param().is_err());
+        // Nesting within the limit still parses.
+        let shallow = b"((((1))))";
+        let mut lx = Lexer {
+            s: shallow,
+            pos: 0,
+            depth: 0,
+        };
+        assert!(lx.param().is_ok());
+    }
+
+    #[test]
+    fn extreme_triangle_index_is_an_error_not_a_panic() {
+        let points = [DVec3::ZERO, DVec3::X, DVec3::Y];
+        assert!(build_mesh(&points, &[[i64::MIN, 2, 3]]).is_err());
+        assert!(build_mesh(&points, &[[i64::MAX, 2, 3]]).is_err());
+        assert!(build_mesh(&points, &[[1, 2, 3]]).is_ok());
+    }
+
+    #[test]
     fn strings_with_doubled_quotes_are_unescaped() {
         let mut lx = Lexer {
             s: b"('it''s')",
             pos: 0,
+            depth: 0,
         };
         let p = lx.param().unwrap();
         assert_eq!(p, Param::List(vec![Param::Str("it's".into())]));

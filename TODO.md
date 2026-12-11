@@ -37,7 +37,7 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] `PointCloud`, `PointCloudSource`, `PointCloudFormat`, `ColorMode` components, `Point`, `ChunkId`. (Named `ChunkId` rather than `PointChunk`.)
 - [x] `PointGenerator` trait (for generated sources), with `GridGenerator`.
 - [x] Basic LAS parser (LAS 1.2 and 1.4, point formats 0–3, uncompressed).
-- [x] LAZ parser. Decoded with the `laz` crate (deviation: not hand-written). Verified against PDAL `simple.laz` and `liblas-generated.laz` (`tests/fixtures`), which decode to the same 1,065 points as the uncompressed reference. Compressed data is buffered in memory.
+- [x] LAZ parser. **Superseded by M6: LAZ was removed and `.laz` is now rejected with `Unsupported` (see `docs/point-cloud-input.md`).** It was first decoded with the `laz` crate (deviation: not hand-written). Verified against PDAL `simple.laz` and `liblas-generated.laz` (`tests/fixtures`), which decode to the same 1,065 points as the uncompressed reference. Compressed data is buffered in memory.
 - [x] PTS and XYZ parsers (golden-file test on `tests/fixtures/sample.pts`).
 - [x] E57 parser via `load_file`, built on the `e57` crate (deviation: not hand-written). Verified against PDAL `A4.e57` (4 points, compressed vectors) and libE57Format `ColouredCubeFloat.e57` (7,680 points). `bunnyInt32.e57` was downloaded for manual checks and is not in the repo (its licence needs notices kept).
 - [x] Out-of-core streaming (`pointcloud_stream_system`). (`StreamState` keeps only the node hierarchy. Points are written to `ChunkStore` once, read back when a node becomes resident, and released on eviction, so the point budget bounds memory. Tested with a paged-residency test. Not done: building the octree still needs the whole input in memory. Streaming the input is part of the next item.)
@@ -202,6 +202,70 @@ Legend: `[x]` implemented and covered by tests. `[ ]` not done. Items that need 
 - [x] Add `cargo-nextest` for faster test runs. (`nextest` job in `ci.yml`. Not run on GitHub yet.)
 - [x] Add a pre-commit hook that runs `cargo fmt --check` and clippy. (`.githooks/pre-commit`. Enable it once per clone with `git config core.hooksPath .githooks`.)
 - [x] Add Dependabot or Renovate for dependency updates. (`.github/dependabot.yml` for Cargo and GitHub Actions, weekly.)
+
+## [ ] Phase 11: Platform Review Follow-ups (2026-12-12 review)
+
+Leads from a read-only code review. Each bug is unverified until a failing test reproduces it.
+
+### Bugs: untrusted-input hardening
+- [x] glTF: add a depth and cycle guard to node traversal (`cad/src/gltf.rs` `visit`, around :111-132), and use a `roots` fallback that cannot loop. (Done: depth limit 256 and an instance cap of 1,000,000 in `visit`. A self-referencing node is now an error; test `self_referencing_node_is_an_error_not_a_stack_overflow`.)
+- [ ] glTF: checked arithmetic in `accessor_view` and `read_vec3`/`read_indices`, check `bufferView.byteLength`, and reject a NORMAL count that differs from POSITION (`gltf.rs` :143-151, :432-483).
+- [x] glTF and OBJ: reject absolute and `..` external URIs (`gltf.rs` :260, `obj.rs` :63). (Done through a shared `join_relative` helper; test `external_references_stay_inside_the_model_folder`. Still open: a missing MTL is still skipped silently, so reporting it is a behaviour change left for later. Percent-decoding of URIs is also not done.)
+- [x] STEP and IFC: limit nesting depth in `list`/`param`/`complex_parts`, and use checked arithmetic for the `i - 1` reference index (`step.rs` :225-265, :480). (Done: nesting limit 128 through a `nested` helper; `checked_sub` in `build_mesh`. Tests `deeply_nested_parameters_are_an_error_not_a_stack_overflow` and `extreme_triangle_index_is_an_error_not_a_panic`. IFC shares this parser.)
+- [ ] DICOM: checked size arithmetic, reject `Rows`/`Columns` of 0, check that every slice matches the first slice's dimensions, and limit undefined-length sequence recursion (`volume/src/dicom.rs` :56-60, :92, :177-198, :323, :358-368). Cap the `rle.rs` :40 allocation.
+- [x] NRRD: checked `dims.product()`, check the size before copying the body (`volume/src/nrrd.rs` :97, `volume.rs` :25). (Done for the raw path: `nrrd_byte_len` rejects zero sizes and overflow, and the size check runs before the big-endian copy. Test `huge_or_zero_sizes_are_rejected_without_panic`. `volume.rs` `Volume::new` still multiplies unchecked, and the ASCII path is not covered.)
+- [ ] LAS: bounds-check `parse_las_header` for a 255-byte read, bound allocations by the file's real length, and reject NaN or infinite scale and offset (`pointcloud/src/loader.rs` :187-195, :278-306).
+- [x] STL: use checked arithmetic for `84 + 50*n` so it does not overflow on wasm32 (`cad/src/stl.rs` :21-37). (Done: the length check is computed in `u64`. Test `huge_facet_count_with_short_body_is_not_binary`. The 64-bit test cannot show the wasm32 overflow itself.)
+- [ ] Viewer: clamp the canvas width and height to at least 1 without writing past a row, and guard the `clamp(min, max)` and `img.width - 1` underflow (`ui/src/app.rs` :285-302, :413-440).
+- [ ] MCP: restrict paths to an allowlisted root, catch panics per tool call, and cap the line length read from stdin (`cli/src/mcp.rs`).
+- [ ] GPU: replace `wait_for_fences(u64::MAX)` with a timeout (`gpu/src/lib.rs` :674), confirm host-coherent memory or flush after writes (:735-740), and enable portability enumeration for macOS (:113-117).
+- [ ] Atomic chunk writes: write to a temp file and rename (`pointcloud/src/chunk_store.rs` :84).
+- [ ] ASCII loader: report or skip a malformed line instead of aborting, cap line length, and filter NaN and inf in `load_file` (`pointcloud/src/loader.rs` :360-390).
+- [ ] E57: add a size cap or streaming path (`pointcloud/src/e57_reader.rs` :16-40).
+
+### Tests and fuzzing
+- [ ] Add `cargo-fuzz` targets for STEP, IFC, glTF, OBJ, STL, DICOM, NRRD, LAS and PTS, each with a seed corpus from the existing fixtures.
+- [ ] Regression test for each hardening fix above, using a crafted malformed input.
+- [ ] Add tests for `tpt-nova-viz-python`, `-cli`, `-gui` and `-window`.
+- [ ] Test STEP and IFC with real vendor files, and DICOM with a full CT series.
+- [ ] Run the never-run CI jobs on GitHub (bench-gate, semver, release-plz, nextest) and fix what fails.
+- [ ] Run `cargo-deny` across all targets, not only ubuntu, and add a wasm-pack build smoke test to CI.
+
+### Docs drift
+- [x] Rewrite the README crate table and status line for the CPU/`tpt-window`/`gui`/`gpu` architecture. Remove the wgpu, egui and `tpt-nova-viz-render` references, and add `-soft`, `-window`, `-gui` and `-gpu`.
+- [x] Update the `-ui`, `-soft`, `-cad`, `-export`, `-volume` and facade READMEs, and `drivers/README.md`, so they no longer describe the removed stack. The viewer README was rewritten to the current modes and shortcuts. (The `render` feature is now CPU, and the removed `render_dvr_gpu`, `volume_upload_system` and `export_gpu_frame` are gone from the docs.)
+- [x] Reconcile LAZ status: README and `docs/point-cloud-input.md` say unsupported, and TODO.md Phase 1 marks it done. Make all three agree. (The Phase 1 LAZ item now says it is superseded by M6.)
+- [x] Remove the stale B-rep and marching-cubes "not implemented" line from the README. (Replaced with the current status.)
+- [x] Python README: replace `samples/scan.las` (gitignored) with `samples/scan.pts`.
+- [x] Check `.gitignore` against the committed `web/pkg/` build output, and resolve the conflict with the "not committed" note. (No conflict: `web/pkg/` is in `.gitignore` and only `web/index.html` is tracked. The files on disk are local build output.)
+
+### Adoption
+- [ ] Add a "Try it in 60 seconds" section with screenshots or a GIF, a format-support matrix and a troubleshooting section.
+- [ ] Viewer: accept a file path argument, drag-and-drop, auto-detect the mode from the extension (reuse `file_kind` in `cli/src/commands.rs`), and keep a recent-files list and a config file.
+- [ ] Tag-driven release workflow that builds prebuilt Windows, Linux and macOS binaries (cargo-dist) and adds `cargo-binstall` metadata.
+- [ ] Web demo on GitHub Pages with NRRD and DICOM drag-and-drop.
+- [ ] Python wheels (maturin-action, abi3), `.pyi` stubs, pytest tests and a notebook example.
+- [ ] Better samples: a multi-part STEP, an IFC, a coloured LAS tile and a real small CT, with `samples/README.md` recording licences and provenance.
+- [ ] Make `templates/viewer-app` a real viewer. Add headless-batch, Python and web templates.
+- [ ] Cookbook in `docs/`: STEP to glTF, diff revisions, LOD for a 50 M-point cloud, measuring in a chosen unit.
+- [ ] Document the extension traits (`CadParser`, `PointLoader`, `SceneExporter` and others) with a worked "add a loader" example.
+
+### Viewer and CLI features
+- [ ] Viewer CAD mode with orbit, pan and zoom via `tpt-nova-viz-camera`, plus selection, explode and section controls.
+- [ ] Viewer session files (`.nviz.json`) for sources, camera, transfer function, annotations and measurements. Add transfer-function presets, a menu bar, an F12 screenshot and HiDPI scaling.
+- [ ] CLI: `render` for CAD and point clouds (turntable, standard views), `--json` output, shell completions, and point-cloud `convert` and `decimate` (wrapping `partition_file`).
+- [ ] CLI `run job.toml` batch mode, shared by the CLI, MCP and Python.
+- [ ] MCP: add `annotate`, `screenshot` and sample-data resources.
+- [ ] Measurement report: include viewer annotations, and draw the view from the viewport rather than the CPU slice.
+
+### Ideas (to evaluate)
+- [ ] Let an MCP agent drive a live viewer session and save the result to a session file.
+- [ ] Review workflow that combines CAD `diff` with annotations.
+- [ ] Reproducible report generator from dataset and template to PDF.
+- [ ] Unit auto-detection from bounds and file headers, with mismatch warnings.
+- [ ] Driver panel for live algorithm hot-swap and comparison.
+- [ ] Out-of-core point clouds in the viewer with a LOD HUD.
+- [ ] `thumbnail` command and golden-image kit built on the CPU renderer.
 
 ## Non-Goals for v0.1
 - Photorealistic rendering.

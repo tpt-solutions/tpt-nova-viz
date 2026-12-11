@@ -61,7 +61,7 @@ print(measure_area("samples/bracket.obj", "mm"))
 
 # Summaries.
 print(load_cad_summary("samples/bracket.obj"))
-print(point_cloud_summary("samples/scan.las"))
+print(point_cloud_summary("samples/scan.pts"))
 
 # Format conversion.
 convert("samples/bracket.obj", "bracket.glb")

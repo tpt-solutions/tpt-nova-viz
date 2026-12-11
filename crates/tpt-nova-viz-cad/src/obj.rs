@@ -60,7 +60,10 @@ pub fn parse_obj(text: &str, base_dir: Option<&Path>) -> VizResult<CadParts> {
             "mtllib" => {
                 for file in tok {
                     if let Some(dir) = base_dir {
-                        if let Ok(src) = std::fs::read_to_string(dir.join(file)) {
+                        // A reference that escapes the model's folder is an error. A missing
+                        // file is still tolerated, as before.
+                        let path = crate::gltf::join_relative(dir, file)?;
+                        if let Ok(src) = std::fs::read_to_string(path) {
                             for m in parse_mtl(&src) {
                                 let id = materials.len();
                                 material_ids.insert(m.name.clone(), id);

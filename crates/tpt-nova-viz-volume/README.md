@@ -6,7 +6,7 @@ Typical sources are medical CT and MRI scans, industrial CT, and gridded scienti
 
 ## Status
 
-**In active development.** The CPU and GPU renderers, the loaders, transfer functions, slicing, clipping and isosurface extraction are implemented and tested. The GPU path shares its shader with `tpt-nova-viz-render` and is checked against the CPU renderer on a GPU machine.
+**In active development.** The CPU renderer, the loaders, transfer functions, slicing, clipping and isosurface extraction are implemented and tested. Vulkan volume rendering lives in `tpt-nova-viz-gpu` and is not part of this crate's API.
 
 ## Features
 
@@ -30,8 +30,6 @@ Typical sources are medical CT and MRI scans, industrial CT, and gridded scienti
 
 **Rendering**
 
-- `render_dvr_gpu` is the same renderer on the GPU (`tpt-nova-viz-render`). It takes a `GpuRenderer` and matches `render_dvr` to within about one level per channel on the test volume. The transfer function is sampled into a 256-entry table (`LUT_SIZE`). `render_dvr_gpu` uploads the volume on every call. To render one volume from many cameras, call `upload_volume` once and then `render_dvr_uploaded` or `render_dvr_uploaded_into`.
-- `volume_upload_system` is an ECS system that uploads each volume entity to the GPU once, and reports the result as `VolumeUploadReport`. The uploaded volumes are kept in `GpuVolumes`.
 - `render_dvr` is a CPU direct volume renderer. It casts rays from a `RayCamera` (eye, target, up and field of view) through the volume, accumulating colour and opacity along each ray. `RenderOptions` sets the quality parameters.
 - `render_dvr_region` renders a sub-region, so a large image can be produced tile by tile.
 

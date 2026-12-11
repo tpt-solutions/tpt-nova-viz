@@ -18,7 +18,7 @@ The other entries are trait-based strategies inside each crate. They can be sele
 | `pointcloud_lod_driver` | `tpt-nova-viz-pointcloud` (`PointCloudLodDriver`) | `tpt_nova_drivers::Driver`; runs the screen-error LOD pass |
 | `viz_camera_control_driver` | `tpt-nova-viz-camera` (`CameraControlDriver`) | `tpt_nova_drivers::Driver`; runs input, fit and update |
 | `cad_parser_driver` | `tpt-nova-viz-cad` (`CadParser`, `CadParserRegistry`: OBJ, STL, glTF, STEP, IFC) | Trait and registry |
-| `cad_material_driver` | `tpt-nova-viz-cad` (`MaterialModel`: Phong, PBR) | Trait; the CPU models and the GPU PBR shader in `tpt-nova-viz-render` implement the same model |
+| `cad_material_driver` | `tpt-nova-viz-cad` (`MaterialModel`: Phong, PBR) | Trait; the CPU PBR model in `tpt-nova-viz-cad` and the PBR shading in `tpt-nova-viz-soft` implement the same model |
 | `pointcloud_loader_driver` | `tpt-nova-viz-pointcloud` (`PointCloudLoaderDriver`: bulk or streaming load) | `tpt_nova_drivers::Driver`, not registered by `install_drivers` |
 | — | `tpt-nova-viz-pointcloud` (`PointLoader`: LAS, PTS, XYZ) | Trait, selected by `loader_for`; no driver name yet |
 | `annotation_layout_driver` | `tpt-nova-viz-annotate` (`AnnotationLayoutDriver`: word wrap) | Trait |
