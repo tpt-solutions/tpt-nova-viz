@@ -128,9 +128,10 @@ fn nrrd_byte_len(dims: [usize; 3], width: usize) -> VizResult<usize> {
     if dims.contains(&0) {
         return Err(VizError::Format("NRRD sizes must be positive".into()));
     }
-    dims.iter()
-        .try_fold(width, |acc, &d| acc.checked_mul(d))
-        .ok_or_else(|| VizError::Format("NRRD sizes overflow".into()))
+    tpt_nova_viz_core::limits::checked_product(&dims)
+        .filter(|&n| n <= tpt_nova_viz_core::limits::MAX_VOXELS)
+        .and_then(|voxels| voxels.checked_mul(width))
+        .ok_or_else(|| VizError::Format("NRRD sizes overflow or exceed the voxel limit".into()))
 }
 
 fn find_header_end(bytes: &[u8]) -> Option<(usize, usize)> {

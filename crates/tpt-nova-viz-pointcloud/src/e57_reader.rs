@@ -13,6 +13,10 @@ fn e57_err(e: e57::Error) -> VizError {
     VizError::Format(format!("E57: {e}"))
 }
 
+/// Most points one E57 load keeps (2^27, about 4 GiB of `Point`s). The whole cloud is held in
+/// memory, so a file that declares more is refused instead of exhausting the machine.
+pub const MAX_E57_POINTS: usize = 1 << 27;
+
 /// Loads every point cloud in an E57 file into one list of points.
 pub fn load_e57(path: &Path) -> VizResult<Vec<Point>> {
     let mut reader = e57::E57Reader::from_file(path).map_err(e57_err)?;
@@ -27,6 +31,11 @@ pub fn load_e57(path: &Path) -> VizResult<Vec<Point>> {
             let e57::CartesianCoordinate::Valid { x, y, z } = point.cartesian else {
                 continue;
             };
+            if out.len() >= MAX_E57_POINTS {
+                return Err(VizError::Format(format!(
+                    "E57 file has more than {MAX_E57_POINTS} points"
+                )));
+            }
             let mut p = Point::at(DVec3::new(x, y, z));
             if let Some(c) = point.color {
                 p.rgb = [unit_to_u8(c.red), unit_to_u8(c.green), unit_to_u8(c.blue)];

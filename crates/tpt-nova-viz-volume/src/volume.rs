@@ -22,7 +22,14 @@ pub trait VolumeGenerator: Send + Sync {
 
 impl Volume {
     pub fn new(dims: [usize; 3], spacing: DVec3, data: Vec<f32>) -> VizResult<Self> {
-        let n = dims.iter().product::<usize>();
+        let n = tpt_nova_viz_core::limits::checked_product(&dims)
+            .filter(|&n| n <= tpt_nova_viz_core::limits::MAX_VOXELS)
+            .ok_or_else(|| {
+                VizError::Format(format!(
+                    "volume {dims:?} is larger than {} voxels",
+                    tpt_nova_viz_core::limits::MAX_VOXELS
+                ))
+            })?;
         if data.len() != n {
             return Err(VizError::Format(format!(
                 "expected {n} samples, got {}",

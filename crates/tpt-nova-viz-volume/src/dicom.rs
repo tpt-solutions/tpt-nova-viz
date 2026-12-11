@@ -3,6 +3,8 @@
 //! little endian. Each file contributes one or more frames; files are stacked in order.
 //! Encapsulated (compressed) pixel data is reported as unsupported.
 use crate::{rle, Volume};
+use std::cell::Cell;
+use tpt_nova_viz_core::limits::{checked_product, MAX_NESTING};
 use tpt_nova_viz_core::{DVec3, VizError, VizResult};
 
 /// Header facts taken from the first slice.
@@ -54,6 +56,8 @@ fn ds_value(bytes: &[u8]) -> Option<f32> {
 struct Reader<'a> {
     b: &'a [u8],
     explicit: bool,
+    /// Current undefined-length sequence nesting, bounded by `MAX_NESTING`.
+    nest: Cell<usize>,
 }
 
 impl<'a> Reader<'a> {
@@ -171,6 +175,20 @@ impl<'a> Reader<'a> {
     }
 
     fn skip_undefined(&self, body: usize, end: usize) -> VizResult<usize> {
+        // Items may nest sequences, so bound the depth before recursing.
+        let depth = self.nest.get();
+        if depth >= MAX_NESTING {
+            return Err(VizError::Format(format!(
+                "DICOM sequences nested deeper than {MAX_NESTING}"
+            )));
+        }
+        self.nest.set(depth + 1);
+        let result = self.skip_undefined_body(body, end);
+        self.nest.set(depth);
+        result
+    }
+
+    fn skip_undefined_body(&self, body: usize, end: usize) -> VizResult<usize> {
         // Walk items until the sequence delimiter; items may themselves be undefined length.
         let mut pos = body;
         let mut scratch = Vec::new();
@@ -184,7 +202,11 @@ impl<'a> Reader<'a> {
                 if len == 0xFFFF_FFFF {
                     pos = self.elements(item_body, end, &mut scratch)?;
                 } else {
-                    pos = item_body + len;
+                    // `len` is file-controlled: an overflowing or out-of-range item ends the scan.
+                    pos = item_body
+                        .checked_add(len)
+                        .filter(|&p| p <= end)
+                        .ok_or_else(|| VizError::Format("DICOM item overruns the data".into()))?;
                 }
                 scratch.clear();
                 continue;
@@ -299,6 +321,26 @@ pub fn load_dicom_slices(files: &[Vec<u8>]) -> VizResult<(Volume, DicomInfo)> {
             16 => 2,
             other => return Err(VizError::Unsupported(format!("{other}-bit DICOM pixels"))),
         };
+        // Every slice of a series must share the first slice's grid and sample format.
+        if rows == 0 || cols == 0 {
+            return Err(VizError::Format(
+                "DICOM Rows and Columns must be positive".into(),
+            ));
+        }
+        if let Some(first) = &info {
+            if (
+                first.rows,
+                first.columns,
+                first.bits_allocated,
+                first.signed,
+            ) != (rows, cols, bits, signed)
+            {
+                return Err(VizError::Format(format!(
+                    "DICOM slice is {rows} x {cols} ({bits}-bit), but the first slice is {} x {} ({}-bit)",
+                    first.rows, first.columns, first.bits_allocated
+                )));
+            }
+        }
         let pixel_element = els
             .iter()
             .find(|e| e.tag == (0x7FE0, 0x0010))
@@ -318,13 +360,18 @@ pub fn load_dicom_slices(files: &[Vec<u8>]) -> VizResult<(Volume, DicomInfo)> {
         } else {
             &pixel_element.value
         };
-        let per_frame = rows * cols;
-        if pixels.len() < per_frame * frames * width {
+        let file_voxels = checked_product(&[rows, cols, frames])
+            .filter(|&n| n <= tpt_nova_viz_core::limits::MAX_VOXELS)
+            .ok_or_else(|| VizError::Format("DICOM file is larger than the voxel limit".into()))?;
+        let needed = file_voxels
+            .checked_mul(width)
+            .ok_or_else(|| VizError::Format("DICOM pixel data size overflows".into()))?;
+        if pixels.len() < needed {
             return Err(VizError::Format(
                 "PixelData shorter than Rows x Columns x frames".into(),
             ));
         }
-        for v in pixels[..per_frame * frames * width].chunks_exact(width) {
+        for v in pixels[..needed].chunks_exact(width) {
             let raw = match (width, signed) {
                 (1, _) => v[0] as f32,
                 (_, true) => i16::from_le_bytes([v[0], v[1]]) as f32,
@@ -361,12 +408,11 @@ pub fn load_dicom_slices(files: &[Vec<u8>]) -> VizResult<(Volume, DicomInfo)> {
             });
         }
     }
-    let info = info.expect("at least one file was parsed");
-    let dims = [
-        info.columns,
-        info.rows,
-        slices.len() / (info.rows * info.columns),
-    ];
+    let info = info.ok_or_else(|| VizError::Format("no DICOM slice was parsed".into()))?;
+    let plane = checked_product(&[info.rows, info.columns])
+        .filter(|&p| p > 0)
+        .ok_or_else(|| VizError::Format("DICOM slice has no pixels".into()))?;
+    let dims = [info.columns, info.rows, slices.len() / plane];
     let spacing = if spacing.cmpgt(DVec3::ZERO).all() {
         spacing
     } else {
@@ -412,7 +458,11 @@ fn parse_file(b: &[u8]) -> VizResult<(Vec<Element>, String)> {
     };
     // File meta information (group 0002) is always explicit VR little endian. Read only that
     // group here; the dataset's VR style depends on the transfer syntax found in it.
-    let meta_reader = Reader { b, explicit: true };
+    let meta_reader = Reader {
+        b,
+        explicit: true,
+        nest: Cell::new(0),
+    };
     let mut meta = Vec::new();
     let mut pos = start;
     while pos + 8 <= b.len() {
@@ -448,7 +498,11 @@ fn parse_file(b: &[u8]) -> VizResult<(Vec<Element>, String)> {
             )));
         }
     };
-    let reader = Reader { b, explicit };
+    let reader = Reader {
+        b,
+        explicit,
+        nest: Cell::new(0),
+    };
     let mut els = Vec::new();
     reader.elements(pos, b.len(), &mut els)?;
     Ok((els, ts))
@@ -515,6 +569,52 @@ mod tests {
         body.extend(el_implicit((0x7FE0, 0x0010), &px));
         file.extend_from_slice(&body);
         file
+    }
+
+    /// Overwrites the 16-bit value of the implicit US element `tag` in a slice built by `slice_at`.
+    fn set_us(file: &mut [u8], tag: (u16, u16), v: u16) {
+        let mut pat = Vec::new();
+        pat.extend_from_slice(&tag.0.to_le_bytes());
+        pat.extend_from_slice(&tag.1.to_le_bytes());
+        pat.extend_from_slice(&2u32.to_le_bytes());
+        let at = file
+            .windows(pat.len())
+            .position(|w| w == pat.as_slice())
+            .expect("element present");
+        file[at + 8..at + 10].copy_from_slice(&v.to_le_bytes());
+    }
+
+    #[test]
+    fn zero_rows_is_an_error_not_a_division_by_zero() {
+        let mut a = slice([0, 1, 2, 3], "1");
+        set_us(&mut a, (0x0028, 0x0010), 0);
+        assert!(load_dicom_slices(&[a]).is_err());
+    }
+
+    #[test]
+    fn slices_with_a_different_grid_are_rejected() {
+        let a = slice([0, 1, 2, 3], "1");
+        let mut b = slice([4, 5, 6, 7], "1");
+        set_us(&mut b, (0x0028, 0x0011), 4);
+        assert!(load_dicom_slices(&[a, b]).is_err());
+    }
+
+    #[test]
+    fn nested_undefined_length_sequences_are_bounded() {
+        // Each level is an undefined-length element holding one undefined-length item, with
+        // no delimiters. Without a depth limit this recursed until the stack overflowed.
+        let mut bytes = Vec::new();
+        for _ in 0..(MAX_NESTING + 50) {
+            bytes.extend_from_slice(&[0x08, 0x00, 0x10, 0x11, 0xFF, 0xFF, 0xFF, 0xFF]);
+            bytes.extend_from_slice(&[0xFE, 0xFF, 0x00, 0xE0, 0xFF, 0xFF, 0xFF, 0xFF]);
+        }
+        let r = Reader {
+            b: &bytes,
+            explicit: false,
+            nest: Cell::new(0),
+        };
+        let mut out = Vec::new();
+        assert!(r.elements(0, bytes.len(), &mut out).is_err());
     }
 
     #[test]

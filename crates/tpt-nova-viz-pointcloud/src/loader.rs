@@ -4,7 +4,7 @@
 //! loader drivers chosen by dataset size.
 use crate::{Point, PointCloudFormat};
 use std::fs::File;
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use tpt_nova_viz_core::{DVec3, VizError, VizResult};
 
@@ -114,6 +114,10 @@ pub struct LasHeader {
 
 const LAS_MIN_HEADER: usize = 227;
 const LAS_1_4_HEADER: usize = 375;
+/// Largest variable-length-record block accepted (64 MiB).
+const MAX_VLR_BYTES: usize = 64 << 20;
+/// Largest read buffer for point records (16 MiB).
+const MAX_BATCH_BYTES: usize = 16 << 20;
 
 fn le_u16(b: &[u8], at: usize) -> u16 {
     u16::from_le_bytes([b[at], b[at + 1]])
@@ -144,6 +148,13 @@ pub fn parse_las_header(b: &[u8]) -> VizResult<LasHeader> {
     if (header_size as usize) < LAS_MIN_HEADER {
         return Err(VizError::Format(format!(
             "header size {header_size} too small"
+        )));
+    }
+    // The fields below read up to `header_size` bytes, so the buffer must hold them all.
+    if b.len() < header_size as usize {
+        return Err(VizError::Format(format!(
+            "buffer of {} bytes is shorter than the {header_size}-byte header",
+            b.len()
         )));
     }
     let raw_format = b[104];
@@ -178,6 +189,16 @@ pub fn parse_las_header(b: &[u8]) -> VizResult<LasHeader> {
     };
     let scale = DVec3::new(le_f64(b, 131), le_f64(b, 139), le_f64(b, 147));
     let offset = DVec3::new(le_f64(b, 155), le_f64(b, 163), le_f64(b, 171));
+    // A NaN, infinite or zero scale would turn every point into NaN or a single location.
+    if !(scale.is_finite() && offset.is_finite())
+        || scale.x == 0.0
+        || scale.y == 0.0
+        || scale.z == 0.0
+    {
+        return Err(VizError::Format(
+            "LAS scale and offset must be finite, and scale non-zero".into(),
+        ));
+    }
     Ok(LasHeader {
         version,
         header_size,
@@ -228,6 +249,9 @@ fn drain_records(
     sink: &mut dyn FnMut(&[Point]),
 ) -> VizResult<u64> {
     let rec_len = h.record_len as usize;
+    // Bound the buffer in bytes: a record can be 65535 bytes, so a fixed record count could
+    // ask for tens of gigabytes.
+    let per_batch = per_batch.min(MAX_BATCH_BYTES / rec_len.max(1)).max(1);
     let mut buf = vec![0u8; rec_len * per_batch];
     let mut points = Vec::with_capacity(per_batch);
     let mut remaining = h.point_count;
@@ -286,6 +310,11 @@ impl PointLoader for LasLoader {
             .ok_or_else(|| {
                 VizError::Format("offset to point data precedes end of header".into())
             })?;
+        if vlr_len > MAX_VLR_BYTES {
+            return Err(VizError::Format(format!(
+                "VLR block of {vlr_len} bytes exceeds the {MAX_VLR_BYTES}-byte limit"
+            )));
+        }
         let mut vlr_block = vec![0u8; vlr_len];
         input
             .read_exact(&mut vlr_block)
@@ -381,11 +410,12 @@ impl PointLoader for AsciiLoader {
         let mut points = Vec::with_capacity(batch.min(1 << 16));
         let mut total = 0u64;
         let mut first_content_line = true;
+        let mut line_no = 0u64;
         loop {
-            line.clear();
-            if input.read_line(&mut line)? == 0 {
+            if read_bounded_line(input, &mut line)? == 0 {
                 break;
             }
+            line_no += 1;
             let trimmed = line.trim();
             if trimmed.is_empty() {
                 continue;
@@ -400,7 +430,11 @@ impl PointLoader for AsciiLoader {
                     continue;
                 }
             }
-            if let Some(p) = parse_ascii_line(trimmed)? {
+            // A malformed line stops the load and reports its line number. A NaN or infinite
+            // position is dropped, since no octree or LOD can place it.
+            let parsed = parse_ascii_line(trimmed)
+                .map_err(|e| VizError::Format(format!("line {line_no}: {e}")))?;
+            if let Some(p) = parsed.filter(|p| p.position.is_finite()) {
                 points.push(p);
                 total += 1;
                 if points.len() == batch {
@@ -414,6 +448,26 @@ impl PointLoader for AsciiLoader {
         }
         Ok(total)
     }
+}
+
+/// Longest text line accepted by the ASCII readers (64 KiB). A longer line is refused rather
+/// than buffered without bound.
+const MAX_LINE_BYTES: usize = 64 << 10;
+
+/// Reads one line into `line`, refusing lines longer than `MAX_LINE_BYTES`. Returns the number
+/// of bytes read; 0 at end of input.
+fn read_bounded_line(input: &mut dyn BufRead, line: &mut String) -> VizResult<usize> {
+    let mut buf = Vec::new();
+    let mut limited = (&mut *input).take(MAX_LINE_BYTES as u64 + 1);
+    let n = limited.read_until(b'\n', &mut buf)?;
+    if n > MAX_LINE_BYTES {
+        return Err(VizError::Format(format!(
+            "line longer than {MAX_LINE_BYTES} bytes"
+        )));
+    }
+    *line = String::from_utf8(buf)
+        .map_err(|_| VizError::Format("point file is not UTF-8 text".into()))?;
+    Ok(n)
 }
 
 #[cfg(test)]

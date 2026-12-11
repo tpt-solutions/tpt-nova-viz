@@ -440,3 +440,58 @@ fn paged_residency_reads_points_from_disk_and_releases_them() {
         }
     }
 }
+
+#[test]
+fn las_header_refuses_a_buffer_shorter_than_its_header() {
+    // A 1.4 header declares 375 bytes; a 300-byte buffer must be refused, not read past its end.
+    let bytes = build_las(0, true, &[(1, 2, 3, 9, 1, [0; 3])]);
+    assert!(parse_las_header(&bytes[..300]).is_err());
+}
+
+#[test]
+fn las_header_rejects_non_finite_or_zero_scale() {
+    let mut nan = build_las(0, false, &[]);
+    nan[131..139].copy_from_slice(&f64::NAN.to_le_bytes());
+    assert!(parse_las_header(&nan).is_err());
+    let mut zero = build_las(0, false, &[]);
+    zero[139..147].copy_from_slice(&0.0f64.to_le_bytes());
+    assert!(parse_las_header(&zero).is_err());
+}
+
+#[test]
+fn ascii_line_over_the_limit_is_refused() {
+    let long = format!("{} 0 0\n", "9".repeat(70_000));
+    let r = load_points(
+        &AsciiLoader {
+            format: PointCloudFormat::Xyz,
+        },
+        &mut Cursor::new(long.into_bytes()),
+        LoadStrategy::Bulk,
+    );
+    assert!(r.is_err());
+}
+
+#[test]
+fn ascii_malformed_line_reports_its_number_and_nan_points_are_dropped() {
+    let bad = b"1 2 3\nnot a point\n".to_vec();
+    let err = load_points(
+        &AsciiLoader {
+            format: PointCloudFormat::Xyz,
+        },
+        &mut Cursor::new(bad),
+        LoadStrategy::Bulk,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("line 2"), "{err}");
+
+    let text = b"1 2 3\nNaN 0 0\n4 5 6\n".to_vec();
+    let pts = load_points(
+        &AsciiLoader {
+            format: PointCloudFormat::Xyz,
+        },
+        &mut Cursor::new(text),
+        LoadStrategy::Bulk,
+    )
+    .unwrap();
+    assert_eq!(pts.len(), 2);
+}

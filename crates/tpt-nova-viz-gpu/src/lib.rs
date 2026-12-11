@@ -23,6 +23,11 @@ const SPIRV: &[u8] = include_bytes!("../shaders/volume.comp.spv");
 const LOCAL: u32 = 8;
 /// Size of the uniform block: ten vec4s.
 const PARAMS_BYTES: usize = 10 * 16;
+/// How long a submitted job may run before the call gives up (30 s). A hung or lost device then
+/// returns an error instead of blocking the thread forever.
+const GPU_TIMEOUT_NS: u64 = 30_000_000_000;
+/// Host-visible, host-coherent memory. `allocate` only picks a memory type that has every flag in
+/// this set, so CPU writes need no explicit flush before the GPU reads them.
 const HOST: vk::MemoryPropertyFlags = vk::MemoryPropertyFlags::from_raw(
     vk::MemoryPropertyFlags::HOST_VISIBLE.as_raw()
         | vk::MemoryPropertyFlags::HOST_COHERENT.as_raw(),
@@ -112,7 +117,23 @@ impl GpuContext {
     pub fn new() -> VizResult<Arc<Self>> {
         let entry = unsafe { Entry::load() }.map_err(unsupported("Vulkan loader"))?;
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_0);
-        let info = vk::InstanceCreateInfo::default().application_info(&app);
+        // macOS has no native Vulkan driver: devices appear only through MoltenVK, and only when
+        // the instance opts in to portability enumeration.
+        #[cfg(target_os = "macos")]
+        let (extensions, flags) = (
+            vec![
+                vk::KHR_PORTABILITY_ENUMERATION_NAME.as_ptr(),
+                vk::KHR_GET_PHYSICAL_DEVICE_PROPERTIES2_NAME.as_ptr(),
+            ],
+            vk::InstanceCreateFlags::ENUMERATE_PORTABILITY_KHR,
+        );
+        #[cfg(not(target_os = "macos"))]
+        let (extensions, flags): (Vec<*const std::ffi::c_char>, _) =
+            (Vec::new(), vk::InstanceCreateFlags::empty());
+        let info = vk::InstanceCreateInfo::default()
+            .application_info(&app)
+            .enabled_extension_names(&extensions)
+            .flags(flags);
         let instance = unsafe { entry.create_instance(&info, None) }
             .map_err(unsupported("create instance"))?;
 
@@ -657,6 +678,9 @@ impl GpuContext {
             .level(vk::CommandBufferLevel::PRIMARY)
             .command_buffer_count(1);
         let cb = unsafe { d.allocate_command_buffers(&cb_alloc) }.map_err(map_vk)?[0];
+        // Set when the GPU may still be using `cb` or the fence after a timeout. Those objects are
+        // then leaked rather than destroyed while work is pending, which Vulkan forbids.
+        let mut leaked = false;
         let run = (|| -> VizResult<()> {
             let begin = vk::CommandBufferBeginInfo::default()
                 .flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
@@ -668,15 +692,29 @@ impl GpuContext {
                 unsafe { d.create_fence(&vk::FenceCreateInfo::default(), None) }.map_err(map_vk)?;
             let cbs = [cb];
             let submit = vk::SubmitInfo::default().command_buffers(&cbs);
-            let result = unsafe {
-                d.queue_submit(self.queue, &[submit], fence)
-                    .map_err(map_vk)
-                    .and_then(|()| d.wait_for_fences(&[fence], true, u64::MAX).map_err(map_vk))
-            };
-            unsafe { d.destroy_fence(fence, None) };
+            let result = unsafe { d.queue_submit(self.queue, &[submit], fence) }
+                .map_err(map_vk)
+                .and_then(|()| {
+                    match unsafe { d.wait_for_fences(&[fence], true, GPU_TIMEOUT_NS) } {
+                        Ok(()) => Ok(()),
+                        Err(e) if e == vk::Result::TIMEOUT => {
+                            leaked = true;
+                            Err(VizError::Unsupported(format!(
+                                "GPU did not finish within {} s",
+                                GPU_TIMEOUT_NS / 1_000_000_000
+                            )))
+                        }
+                        Err(e) => Err(map_vk(e)),
+                    }
+                });
+            if !leaked {
+                unsafe { d.destroy_fence(fence, None) };
+            }
             result
         })();
-        unsafe { d.free_command_buffers(self.command_pool, &[cb]) };
+        if !leaked {
+            unsafe { d.free_command_buffers(self.command_pool, &[cb]) };
+        }
         run
     }
 

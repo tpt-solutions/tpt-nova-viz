@@ -28,7 +28,14 @@ pub fn decode_frame(frame: &[u8], rows: usize, cols: usize, bits: u16) -> VizRes
     if frame.len() < HEADER_LEN {
         return Err(VizError::Format("RLE frame shorter than its header".into()));
     }
-    let pixels = rows * cols;
+    // Header sizes come from the file: bound the allocation before making it.
+    let pixels = rows
+        .checked_mul(cols)
+        .filter(|&p| {
+            p.checked_mul(bytes_per_sample)
+                .is_some_and(|b| b <= tpt_nova_viz_core::limits::MAX_FRAME_BYTES)
+        })
+        .ok_or_else(|| VizError::Format("RLE frame size exceeds the limit".into()))?;
     let segments = u32_le(frame, 0)? as usize;
     if segments != bytes_per_sample {
         return Err(VizError::Format(format!(

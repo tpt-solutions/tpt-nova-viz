@@ -26,3 +26,6 @@ pub use image::RgbaImage;
 pub use occlusion::{OcclusionMap, DEFAULT_GRID};
 pub use raster::{draw_line, draw_world_polyline, project_to_pixels, Dash};
 pub use view::{rebase, widen, FrameTime, ViewParams};
+
+/// Caps that bound what the file loaders allocate for a hostile or corrupt file.
+pub mod limits;

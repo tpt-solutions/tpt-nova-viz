@@ -20,7 +20,9 @@ USAGE:
     tpt-nova-viz render <volume-file-or-dicom-folder> <out.png|out.jpg>
                         [--axis axial|coronal|sagittal] [--index N]
                         [--window W] [--level L]
-    tpt-nova-viz mcp
+    tpt-nova-viz mcp [--root DIR]...
+                        (tools read and write only under the given folders;
+                         default: the current folder)
 
 Units: --units takes mm, cm, m, in or ft (default mm). Files carry no unit,
 so the value is what you say it is.
@@ -151,6 +153,17 @@ fn run(raw: &[String]) -> Result<String, Failure> {
             Ok(commands::render(Path::new(input), &out, &opts)?)
         }
         "mcp" => {
+            // Tools may only touch files under these folders. Without --root, the current folder.
+            let mut roots = Vec::new();
+            while let Some(dir) = take_flag(&mut args, "--root")? {
+                roots.push(PathBuf::from(dir));
+            }
+            if let Some(extra) = args.first() {
+                return Err(Failure::Usage(format!("unexpected argument {extra:?}")));
+            }
+            if !roots.is_empty() {
+                mcp::set_roots(roots);
+            }
             mcp::serve(std::io::stdin().lock(), std::io::stdout().lock())
                 .map_err(|e| Failure::Run(e.to_string()))?;
             Ok(String::new())

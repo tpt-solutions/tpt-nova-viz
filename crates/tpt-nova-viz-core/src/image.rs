@@ -28,7 +28,12 @@ impl RgbaImage {
         ]
     }
 
+    /// Writes one pixel. A position outside the image is ignored. Without this check, a
+    /// column past the right edge wrapped into the next row, and one past the last row panicked.
     pub fn set(&mut self, x: u32, y: u32, rgba: [u8; 4]) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
         let i = (y as usize * self.width as usize + x as usize) * 4;
         self.pixels[i..i + 4].copy_from_slice(&rgba);
     }
@@ -55,5 +60,16 @@ mod tests {
         big.blit(&tile, 2, 2);
         assert_eq!(big.get(3, 3), [9, 8, 7, 255]);
         assert_eq!(big.get(0, 0), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn writes_outside_the_image_are_ignored() {
+        let mut img = RgbaImage::new(2, 2);
+        img.set(5, 0, [9, 9, 9, 9]); // past the right edge: must not wrap into the next row
+        img.set(0, 7, [9, 9, 9, 9]); // past the last row: must not panic
+        assert_eq!(img.get(0, 1), [0, 0, 0, 0]);
+        assert_eq!(img.get(1, 0), [0, 0, 0, 0]);
+        img.set(1, 1, [1, 2, 3, 4]);
+        assert_eq!(img.get(1, 1), [1, 2, 3, 4]);
     }
 }

@@ -79,7 +79,12 @@ impl ChunkStore {
         for p in points {
             encode_point(p, &mut buf);
         }
-        fs::write(self.path(id), buf)?;
+        // Write to a temporary file, then rename it into place, so a crash or a concurrent
+        // reader never sees a truncated chunk.
+        let path = self.path(id);
+        let tmp = path.with_extension("tmp");
+        fs::write(&tmp, buf)?;
+        fs::rename(&tmp, &path)?;
         Ok(())
     }
 

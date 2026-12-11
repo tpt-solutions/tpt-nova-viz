@@ -429,6 +429,10 @@ impl Viewer {
     fn draw_slice(&mut self, canvas: &mut RgbaImage, vw: u32, vh: u32) {
         self.slice_rect = None;
         let Some(img) = &self.slice_img else { return };
+        // A zero-size slice has nothing to draw, and `height - 1` below would underflow.
+        if img.width == 0 || img.height == 0 {
+            return;
+        }
         let scale = (vw as f32 / img.width as f32).min(vh as f32 / img.height as f32);
         let dw = ((img.width as f32 * scale).floor() as u32).clamp(1, vw);
         let dh = ((img.height as f32 * scale).floor() as u32).clamp(1, vh);

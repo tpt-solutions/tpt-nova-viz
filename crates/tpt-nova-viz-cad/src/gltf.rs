@@ -181,6 +181,10 @@ pub fn parse_gltf(bytes: &[u8], base_dir: Option<&Path>) -> VizResult<CadParts> 
                     Some(n) => read_vec3(w.doc, w.buffers, n as usize)?,
                     None => vec![Vec3::Z; vertices.len()],
                 };
+                // Shading reads one normal per vertex, so the counts must agree.
+                if normals.len() != vertices.len() {
+                    return Err(fmt_err("NORMAL count differs from POSITION count"));
+                }
                 let indices = match prim["indices"].as_u64() {
                     Some(i) => read_indices(w.doc, w.buffers, i as usize)?,
                     None => (0..vertices.len() as u32).collect(),
@@ -446,9 +450,12 @@ fn accessor_view<'a>(
     if a.get("sparse").is_some() {
         return Err(VizError::Unsupported("sparse accessors".into()));
     }
-    let count = a["count"]
-        .as_u64()
-        .ok_or_else(|| fmt_err("accessor without count"))? as usize;
+    let count = usize::try_from(
+        a["count"]
+            .as_u64()
+            .ok_or_else(|| fmt_err("accessor without count"))?,
+    )
+    .map_err(|_| fmt_err("accessor count too large"))?;
     let bv_index = a["bufferView"]
         .as_u64()
         .ok_or_else(|| VizError::Unsupported("accessor without bufferView".into()))?
@@ -460,18 +467,41 @@ fn accessor_view<'a>(
     let data = buffers
         .get(buf)
         .ok_or_else(|| fmt_err("buffer index out of range"))?;
-    let stride = bv["byteStride"]
-        .as_u64()
-        .map(|s| s as usize)
-        .unwrap_or(elem_size);
+    let json_usize = |v: &Value| -> VizResult<usize> {
+        usize::try_from(v.as_u64().unwrap_or(0)).map_err(|_| fmt_err("offset too large"))
+    };
+    let stride = match bv.get("byteStride") {
+        Some(s) => json_usize(s)?,
+        None => elem_size,
+    };
     if stride < elem_size {
         return Err(fmt_err("byteStride smaller than element"));
     }
-    let offset = bv["byteOffset"].as_u64().unwrap_or(0) as usize
-        + a["byteOffset"].as_u64().unwrap_or(0) as usize;
-    let needed = offset + stride * count.saturating_sub(1) + elem_size;
-    if count > 0 && needed > data.len() {
-        return Err(fmt_err("accessor exceeds buffer"));
+    let view_start = json_usize(&bv["byteOffset"])?;
+    let offset = view_start
+        .checked_add(json_usize(&a["byteOffset"])?)
+        .ok_or_else(|| fmt_err("accessor offset overflows"))?;
+    // Index of the last byte this accessor reads, plus one. Every step is checked, because the
+    // header values come from the file.
+    let needed = if count == 0 {
+        offset
+    } else {
+        stride
+            .checked_mul(count - 1)
+            .and_then(|s| s.checked_add(offset))
+            .and_then(|s| s.checked_add(elem_size))
+            .ok_or_else(|| fmt_err("accessor extent overflows"))?
+    };
+    if count > 0 {
+        if needed > data.len() {
+            return Err(fmt_err("accessor exceeds buffer"));
+        }
+        if let Some(len) = bv["byteLength"].as_u64() {
+            let view_end = (view_start as u64).saturating_add(len);
+            if needed as u64 > view_end {
+                return Err(fmt_err("accessor exceeds its bufferView"));
+            }
+        }
     }
     Ok(View {
         bytes: data,
@@ -538,6 +568,44 @@ mod tests {
         assert!(join_relative(dir, "/etc/passwd").is_err());
         assert!(join_relative(dir, "C:/Windows/win.ini").is_err());
         assert!(join_relative(dir, "file:///etc/passwd").is_err());
+    }
+
+    /// A one-primitive glTF whose POSITION accessor has `count` VEC3 values, read from a view of
+    /// `view_len` bytes of a 12-byte buffer (base64 "AAAA…" is zero bytes).
+    fn one_accessor_gltf(count: u64, view_len: u64) -> Vec<u8> {
+        format!(
+            r#"{{"asset":{{"version":"2.0"}},
+            "buffers":[{{"byteLength":12,"uri":"data:application/octet-stream;base64,AAAAAAAAAAAAAAAA"}}],
+            "bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":{view_len}}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":{count},"type":"VEC3"}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],
+            "nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}]}}"#
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn oversized_or_out_of_view_accessors_are_errors() {
+        assert!(parse_gltf(&one_accessor_gltf(u32::MAX as u64, 12), None).is_err());
+        assert!(parse_gltf(&one_accessor_gltf(u64::MAX, 12), None).is_err());
+        // One VEC3 needs 12 bytes, but the view only covers 4.
+        assert!(parse_gltf(&one_accessor_gltf(1, 4), None).is_err());
+    }
+
+    #[test]
+    fn well_formed_accessor_still_loads() {
+        // 36 zero bytes as base64 (48 'A's): three vertices and one degenerate triangle.
+        let json = format!(
+            r#"{{"asset":{{"version":"2.0"}},
+            "buffers":[{{"byteLength":36,"uri":"data:application/octet-stream;base64,{}"}}],
+            "bufferViews":[{{"buffer":0,"byteOffset":0,"byteLength":36}}],
+            "accessors":[{{"bufferView":0,"componentType":5126,"count":3,"type":"VEC3"}}],
+            "meshes":[{{"primitives":[{{"attributes":{{"POSITION":0}}}}]}}],
+            "nodes":[{{"mesh":0}}],"scenes":[{{"nodes":[0]}}]}}"#,
+            "A".repeat(48)
+        );
+        let parts = parse_gltf(json.as_bytes(), None).unwrap();
+        assert_eq!(parts.meshes[0].vertices.len(), 3);
     }
 
     #[test]

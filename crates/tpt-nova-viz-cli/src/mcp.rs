@@ -4,22 +4,128 @@
 //! files and get back text or the path of a written image.
 use crate::commands::{self, parse_axis, parse_point, parse_units, RenderOptions};
 use serde_json::{json, Value};
-use std::io::{self, BufRead, Write};
-use std::path::Path;
+use std::io::{self, BufRead, Read, Write};
+use std::panic::{self, AssertUnwindSafe};
+use std::path::{Path, PathBuf};
+use std::sync::RwLock;
 
 /// Protocol revision this server speaks.
 const PROTOCOL_VERSION: &str = "2024-11-05";
 
-/// Reads requests from `input` and writes replies to `output` until input ends.
-pub fn serve(input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-    for line in input.lines() {
-        let line = line?;
-        if line.trim().is_empty() {
-            continue;
+/// Largest request line accepted (4 MiB). A longer line gets an error reply and is discarded.
+const MAX_REQUEST_BYTES: usize = 4 << 20;
+
+/// Folders that tool calls may read and write. `None` means only the current folder.
+static ROOTS: RwLock<Option<Vec<PathBuf>>> = RwLock::new(None);
+
+/// Sets the folders the tools may read and write. Call before `serve`; a path outside them is
+/// refused with a tool error.
+pub fn set_roots(roots: Vec<PathBuf>) {
+    *ROOTS.write().unwrap_or_else(|e| e.into_inner()) = Some(roots);
+}
+
+fn current_roots() -> Result<Vec<PathBuf>, String> {
+    let guard = ROOTS.read().unwrap_or_else(|e| e.into_inner());
+    match &*guard {
+        Some(roots) => Ok(roots.clone()),
+        None => std::env::current_dir()
+            .map(|dir| vec![dir])
+            .map_err(|e| format!("current folder: {e}")),
+    }
+}
+
+/// Resolves `path` and checks that it lies inside one of `roots`. A file that does not exist yet
+/// (an output) is checked through its parent folder. Links are resolved first, so a link that
+/// leads out of a root is refused.
+pub fn confine(path: &str, roots: &[PathBuf]) -> Result<PathBuf, String> {
+    let p = Path::new(path);
+    let resolved = if p.symlink_metadata().is_ok() {
+        p.canonicalize().map_err(|e| format!("{path}: {e}"))?
+    } else {
+        let name = p
+            .file_name()
+            .ok_or_else(|| format!("{path}: no file name"))?;
+        let parent = match p.parent() {
+            Some(dir) if !dir.as_os_str().is_empty() => dir,
+            _ => Path::new("."),
+        };
+        parent
+            .canonicalize()
+            .map_err(|e| format!("{path}: {e}"))?
+            .join(name)
+    };
+    for root in roots {
+        let root = root
+            .canonicalize()
+            .map_err(|e| format!("root {}: {e}", root.display()))?;
+        if resolved.starts_with(&root) {
+            return Ok(resolved);
         }
-        let reply = match serde_json::from_str::<Value>(&line) {
-            Ok(msg) => handle(&msg),
-            Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
+    }
+    Err(format!("{path} is outside the folders this server may use"))
+}
+
+fn path_arg(args: &Value, key: &str) -> Result<PathBuf, String> {
+    let raw = str_arg(args, key)?;
+    confine(raw, &current_roots()?)
+}
+
+/// Reads one request line into `line`, at most `MAX_REQUEST_BYTES` long. Returns `Ok(None)` at
+/// end of input, and `Ok(Some(false))` when the line was too long and has been discarded.
+fn read_request(input: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<Option<bool>> {
+    line.clear();
+    let n = (&mut *input)
+        .take(MAX_REQUEST_BYTES as u64 + 1)
+        .read_until(b'\n', line)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if n > MAX_REQUEST_BYTES {
+        // Throw away the rest of the line without storing it.
+        loop {
+            let available = input.fill_buf()?;
+            if available.is_empty() {
+                break;
+            }
+            match available.iter().position(|&b| b == b'\n') {
+                Some(at) => {
+                    input.consume(at + 1);
+                    break;
+                }
+                None => {
+                    let len = available.len();
+                    input.consume(len);
+                }
+            }
+        }
+        return Ok(Some(false));
+    }
+    Ok(Some(true))
+}
+
+/// Reads requests from `input` and writes replies to `output` until input ends.
+pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+    let mut raw = Vec::new();
+    while let Some(complete) = read_request(&mut input, &mut raw)? {
+        let reply = if !complete {
+            Some(error(
+                Value::Null,
+                -32600,
+                &format!("request longer than {MAX_REQUEST_BYTES} bytes"),
+            ))
+        } else {
+            match std::str::from_utf8(&raw) {
+                Err(_) => Some(error(
+                    Value::Null,
+                    -32700,
+                    "parse error: request is not UTF-8",
+                )),
+                Ok(text) if text.trim().is_empty() => None,
+                Ok(text) => match serde_json::from_str::<Value>(text) {
+                    Ok(msg) => handle(&msg),
+                    Err(e) => Some(error(Value::Null, -32700, &format!("parse error: {e}"))),
+                },
+            }
         };
         if let Some(reply) = reply {
             writeln!(output, "{reply}")?;
@@ -55,7 +161,11 @@ pub fn handle(msg: &Value) -> Option<Value> {
                 .get("arguments")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            let (text, is_error) = match call_tool(name, &args) {
+            // A loader that panics on a malformed file must not end the server: report it as a
+            // failed tool call, and keep serving.
+            let outcome = panic::catch_unwind(AssertUnwindSafe(|| call_tool(name, &args)))
+                .unwrap_or_else(|_| Err("internal error: the tool failed on this input".into()));
+            let (text, is_error) = match outcome {
                 Ok(text) => (text, false),
                 Err(text) => (text, true),
             };
@@ -146,9 +256,9 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
 
 fn call_tool(name: &str, args: &Value) -> Result<String, String> {
     match name {
-        "info" => commands::info(Path::new(str_arg(args, "path")?)),
+        "info" => commands::info(&path_arg(args, "path")?),
         "measure" => {
-            let path = str_arg(args, "path")?;
+            let path = path_arg(args, "path")?;
             let kind = str_arg(args, "kind")?;
             let units = match args.get("units").and_then(Value::as_str) {
                 Some(u) => parse_units(u)?,
@@ -169,16 +279,10 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
                 })
                 .transpose()?
                 .unwrap_or_default();
-            commands::measure(Path::new(path), kind, &points, units)
+            commands::measure(&path, kind, &points, units)
         }
-        "convert" => commands::convert(
-            Path::new(str_arg(args, "input")?),
-            Path::new(str_arg(args, "output")?),
-        ),
-        "diff" => commands::diff(
-            Path::new(str_arg(args, "old")?),
-            Path::new(str_arg(args, "new")?),
-        ),
+        "convert" => commands::convert(&path_arg(args, "input")?, &path_arg(args, "output")?),
+        "diff" => commands::diff(&path_arg(args, "old")?, &path_arg(args, "new")?),
         "render" => {
             let mut opts = RenderOptions::default();
             if let Some(axis) = args.get("axis").and_then(Value::as_str) {
@@ -193,11 +297,7 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
             if let Some(l) = args.get("level").and_then(Value::as_f64) {
                 opts.level = l as f32;
             }
-            commands::render(
-                Path::new(str_arg(args, "input")?),
-                Path::new(str_arg(args, "output")?),
-                &opts,
-            )
+            commands::render(&path_arg(args, "input")?, &path_arg(args, "output")?, &opts)
         }
         other => Err(format!("unknown tool {other:?}")),
     }
@@ -253,6 +353,7 @@ mod tests {
     fn measure_distance_over_the_wire_uses_the_given_units() {
         let dir = std::env::temp_dir().join("tpt-nova-viz-cli-test");
         std::fs::create_dir_all(&dir).unwrap();
+        set_roots(vec![std::env::temp_dir()]);
         let obj = dir.join("line.obj");
         std::fs::write(&obj, "v 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3\n").unwrap();
         let reply = call(
@@ -281,5 +382,39 @@ mod tests {
         assert_eq!(lines.len(), 2);
         assert!(lines[0].contains("\"id\":7"));
         assert!(lines[1].contains("-32700"));
+    }
+
+    #[test]
+    fn paths_must_stay_inside_the_roots() {
+        let base = std::env::temp_dir().join(format!("tpt-mcp-confine-{}", std::process::id()));
+        let root = base.join("allowed");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(base.join("secret.txt"), "x").unwrap();
+        std::fs::write(root.join("model.obj"), "v 0 0 0\n").unwrap();
+        let roots = [root.clone()];
+        assert!(confine(&root.join("model.obj").display().to_string(), &roots).is_ok());
+        // An output that does not exist yet is checked through its folder.
+        assert!(confine(&root.join("new.png").display().to_string(), &roots).is_ok());
+        assert!(confine(&base.join("secret.txt").display().to_string(), &roots).is_err());
+        assert!(confine(
+            &root.join("..").join("secret.txt").display().to_string(),
+            &roots
+        )
+        .is_err());
+        assert!(confine(&base.join("out.png").display().to_string(), &roots).is_err());
+        std::fs::remove_dir_all(&base).ok();
+    }
+
+    #[test]
+    fn an_oversized_request_gets_an_error_and_the_server_keeps_going() {
+        let mut input = vec![b'x'; MAX_REQUEST_BYTES + 10];
+        input.push(b'\n');
+        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}\n");
+        let mut out = Vec::new();
+        serve(&input[..], &mut out).unwrap();
+        let lines: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("-32600"));
+        assert!(lines[1].contains("\"id\":9"));
     }
 }
