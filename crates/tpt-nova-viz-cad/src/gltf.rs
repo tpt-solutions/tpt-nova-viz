@@ -41,13 +41,37 @@ fn fmt_err(msg: impl Into<String>) -> VizError {
     VizError::Format(msg.into())
 }
 
+/// Decodes `%XX` escapes in a URI, so `my%20buffer.bin` names `my buffer.bin`. A malformed
+/// escape is kept as written. Decoding happens before the safety checks, so an encoded `..`
+/// (`%2e%2e`) or an encoded drive colon (`%3A`) is refused like the plain form.
+pub(crate) fn percent_decode(uri: &str) -> String {
+    let bytes = uri.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hex = |b: u8| (b as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    // Bytes that are not UTF-8 cannot name a file we can match, so keep the text as written.
+    String::from_utf8(out).unwrap_or_else(|_| uri.to_string())
+}
+
 /// Joins an external file reference (a glTF buffer URI or an OBJ `mtllib` name) to the model's
 /// folder. Absolute paths, drive or scheme prefixes and `..` are refused, so a model cannot make
 /// the loader read files outside its own folder.
 pub(crate) fn join_relative(dir: &Path, uri: &str) -> VizResult<std::path::PathBuf> {
     use std::path::Component;
-    let path = Path::new(uri);
-    let escapes = uri.contains(':')
+    let decoded = percent_decode(uri);
+    let path = Path::new(&decoded);
+    let escapes = decoded.contains(':')
         || path.has_root()
         || path
             .components()
@@ -568,6 +592,23 @@ mod tests {
         assert!(join_relative(dir, "/etc/passwd").is_err());
         assert!(join_relative(dir, "C:/Windows/win.ini").is_err());
         assert!(join_relative(dir, "file:///etc/passwd").is_err());
+    }
+
+    #[test]
+    fn percent_encoded_references_are_decoded_then_checked() {
+        let dir = Path::new("models");
+        assert_eq!(percent_decode("my%20buffer.bin"), "my buffer.bin");
+        // Malformed escapes are kept as written.
+        assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("bad%zz"), "bad%zz");
+        assert_eq!(
+            join_relative(dir, "my%20buffer.bin").unwrap(),
+            dir.join("my buffer.bin")
+        );
+        // Encoded traversal, root and drive forms are refused like the plain ones.
+        assert!(join_relative(dir, "%2e%2e/secret.bin").is_err());
+        assert!(join_relative(dir, "%2F%2Fetc%2Fpasswd").is_err());
+        assert!(join_relative(dir, "C%3A/Windows/win.ini").is_err());
     }
 
     /// A one-primitive glTF whose POSITION accessor has `count` VEC3 values, read from a view of
