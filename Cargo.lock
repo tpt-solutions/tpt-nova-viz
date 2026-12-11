@@ -1411,7 +1411,9 @@ dependencies = [
 name = "tpt-nova-viz-web"
 version = "0.1.0"
 dependencies = [
+ "js-sys",
  "tpt-nova-viz-core",
+ "tpt-nova-viz-volume",
  "wasm-bindgen",
 ]
 

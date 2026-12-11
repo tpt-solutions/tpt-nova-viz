@@ -14,6 +14,7 @@ mod export;
 mod gpu;
 mod load;
 mod open;
+mod recent;
 mod report;
 mod scene;
 mod session;

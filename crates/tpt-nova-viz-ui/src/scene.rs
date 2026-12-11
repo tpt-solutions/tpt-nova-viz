@@ -124,6 +124,10 @@ pub struct ViewerState {
     pub cloud_browse_requested: bool,
     /// What the point view drew last frame, when a point cloud is shown.
     pub cloud_stats: Option<CloudStats>,
+    /// Recently opened sources, newest first, shown in the sidebar.
+    pub recent: Vec<String>,
+    /// Set when a recent entry is clicked; the viewer opens it on the next frame.
+    pub open_recent: Option<String>,
 }
 
 impl Default for ViewerState {
@@ -162,6 +166,8 @@ impl Default for ViewerState {
             cloud_requested: false,
             cloud_browse_requested: false,
             cloud_stats: None,
+            recent: Vec::new(),
+            open_recent: None,
         }
     }
 }

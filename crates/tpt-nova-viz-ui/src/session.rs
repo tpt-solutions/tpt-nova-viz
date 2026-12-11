@@ -28,6 +28,11 @@ pub struct Session {
     pub yaw: f64,
     pub pitch: f64,
     pub zoom: f64,
+    /// The CAD pan, as a fraction of the viewport. Zero is centred.
+    #[serde(default)]
+    pub pan_x: f64,
+    #[serde(default)]
+    pub pan_y: f64,
 }
 
 /// The file a session for `source` is saved to: the source's name with `.nviz.json` appended,
@@ -43,6 +48,10 @@ pub fn session_path(source: &Path) -> PathBuf {
 
 /// Checks a session read from disk: the version, the words, and the numbers.
 pub fn validate(s: &Session) -> Result<(), String> {
+    if !(s.pan_x.is_finite() && s.pan_y.is_finite() && s.pan_x.abs() <= 1.0 && s.pan_y.abs() <= 1.0)
+    {
+        return Err("pan must be finite and within one viewport of the centre".into());
+    }
     if s.version != SESSION_VERSION {
         return Err(format!(
             "session version {} is not supported; this viewer reads version {SESSION_VERSION}",
@@ -116,6 +125,8 @@ mod tests {
             yaw: 0.78,
             pitch: 0.5,
             zoom: 1.25,
+            pan_x: 0.0,
+            pan_y: 0.0,
         }
     }
 

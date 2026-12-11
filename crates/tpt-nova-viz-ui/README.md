@@ -24,6 +24,7 @@ Four modes, chosen with the sidebar or the keys below:
 ## Controls
 
 - **Open**: give a path on the command line, or drop a file on the window. A volume, a point cloud, a CAD model or a session file (`*.nviz.json`) opens in the matching mode.
+- **Recent**: the sources opened lately, newest first, in the sidebar. The list is kept in your config folder: `%APPDATA%\tpt-nova-viz\recent.json` on Windows, or `~/.config/tpt-nova-viz/recent.json` elsewhere.
 - **Window** and **Level**: the window width and centre applied to the volume's scalar range.
 - **Browse...** or a typed path, then **Load**: reads a DICOM folder on a worker thread, so the window keeps responding. The status line shows progress.
 - **Point size**: sprite size in pixels for the point view.
@@ -44,9 +45,9 @@ Four modes, chosen with the sidebar or the keys below:
 | `?` or `F1` | Show or hide the shortcut list |
 | `Esc` | Close the shortcut list |
 
-The camera is fixed in Volume, Points and Slice. In CAD mode, drag in the viewport to orbit and use the wheel to zoom. Pan, selection, explode and section are not available yet.
+The camera is fixed in Volume, Points and Slice. In CAD mode, drag in the viewport to orbit, middle-drag to pan, and use the wheel to zoom. Selection, explode and section are not available yet.
 
-A session file records the source, mode, window and level, point size, and the CAD orbit. It does not record annotations or measurements.
+A session file records the source, mode, window and level, point size, and the CAD orbit and pan. It does not record annotations or measurements.
 
 ## Code layout
 

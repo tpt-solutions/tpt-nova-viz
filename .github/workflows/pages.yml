@@ -1,0 +1,61 @@
+name: Pages
+
+# Publishes the browser slice viewer (web/index.html and the WebAssembly build of
+# tpt-nova-viz-web) to GitHub Pages on every push to master that touches it. The page ships two
+# sample files, so it works without a local file.
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "web/**"
+      - "crates/tpt-nova-viz-web/**"
+      - "crates/tpt-nova-viz-core/**"
+      - "crates/tpt-nova-viz-volume/**"
+      - "crates/tpt-nova-viz-soft/**"
+      - "samples/ball.nrrd"
+      - "samples/real/CT_small.dcm"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - name: Build the WebAssembly package into the site
+        run: wasm-pack build crates/tpt-nova-viz-web --target web --out-dir ../../_site/pkg
+      - name: Assemble the site
+        run: |
+          cp web/index.html _site/index.html
+          mkdir -p _site/samples
+          cp samples/ball.nrrd _site/samples/ball.nrrd
+          cp samples/real/CT_small.dcm _site/samples/CT_small.dcm
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4

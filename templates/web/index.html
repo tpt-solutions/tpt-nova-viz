@@ -15,8 +15,9 @@
 <body>
 <h1>tpt-nova-viz: browser slice viewer</h1>
 <p>
-  A synthetic phantom is drawn on the CPU and shown on a canvas. This page does not use WebGPU
-  and does not do volume rendering. It has not been tested in a browser by the project yet.
+  Drop an NRRD file, or the DICOM slices of one series, anywhere on this page, or use the
+  synthetic phantom. Slices are drawn on the CPU and shown on a canvas. This page does not use
+  WebGPU and does not do volume rendering. The files are read in the browser and never uploaded.
 </p>
 <div id="layout">
   <div id="controls">
@@ -40,6 +41,13 @@
       <input type="number" id="side" min="8" max="256" value="64">
     </label>
     <label><button id="rebuild">Rebuild phantom</button></label>
+    <label>Samples
+      <button id="sample-nrrd">Load NRRD sample</button>
+      <button id="sample-ct">Load CT slice</button>
+    </label>
+    <label>Open files (NRRD, or DICOM slices)
+      <input type="file" id="open" multiple accept=".nrrd,.nhdr,.dcm,application/dicom">
+    </label>
   </div>
   <canvas id="view"></canvas>
 </div>
@@ -53,6 +61,7 @@
   const ctx = canvas.getContext("2d");
   const status = (text) => { el("status").textContent = text; };
   let volume = null;
+  let sourceName = "phantom";
 
   function refreshRange() {
     const axis = Number(el("axis").value);
@@ -75,14 +84,48 @@
     canvas.height = h;
     const rgba = volume.slice_rgba(axis, index, window, level);
     ctx.putImageData(new ImageData(new Uint8ClampedArray(rgba), w, h), 0, 0);
-    status(`Slice ${w} x ${h} pixels`);
+    status(`${sourceName}: slice ${w} x ${h} pixels`);
   }
 
   function rebuild() {
     const side = Number(el("side").value);
     volume = WebVolume.phantom(side);
+    sourceName = `phantom of ${side} voxels`;
     refreshRange();
     draw();
+  }
+
+  // Fetches a file the site ships with and opens it like a dropped file.
+  async function loadSample(url) {
+    status(`Fetching ${url} ...`);
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const name = url.split("/").pop();
+      await openFiles([new File([await response.blob()], name)]);
+    } catch (err) {
+      status(`Could not load ${url}: ${err}`);
+    }
+  }
+
+  // One NRRD file is read as NRRD. Anything else is read as DICOM slices, one file each.
+  async function openFiles(files) {
+    const list = Array.from(files);
+    if (list.length === 0) return;
+    status(`Reading ${list.length} file${list.length === 1 ? "" : "s"} ...`);
+    try {
+      const buffers = await Promise.all(list.map((f) => f.arrayBuffer()));
+      if (list.length === 1 && /\.(nrrd|nhdr)$/i.test(list[0].name)) {
+        volume = WebVolume.fromNrrd(new Uint8Array(buffers[0]));
+      } else {
+        volume = WebVolume.fromDicom(buffers.map((b) => new Uint8Array(b)));
+      }
+      sourceName = list.length === 1 ? list[0].name : `${list.length} DICOM files`;
+      refreshRange();
+      draw();
+    } catch (err) {
+      status(`Could not open ${sourceName}: ${err}`);
+    }
   }
 
   async function main() {
@@ -92,6 +135,14 @@
       el(id).addEventListener("input", () => { if (id === "axis") refreshRange(); draw(); });
     }
     el("rebuild").addEventListener("click", rebuild);
+    el("open").addEventListener("change", (e) => openFiles(e.target.files));
+    el("sample-nrrd").addEventListener("click", () => loadSample("samples/ball.nrrd"));
+    el("sample-ct").addEventListener("click", () => loadSample("samples/CT_small.dcm"));
+    window.addEventListener("dragover", (e) => e.preventDefault());
+    window.addEventListener("drop", (e) => {
+      e.preventDefault();
+      openFiles(e.dataTransfer.files);
+    });
   }
 
   main().catch((err) => status(`Failed to start: ${err}`));

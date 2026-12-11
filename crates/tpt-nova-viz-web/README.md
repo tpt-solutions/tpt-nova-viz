@@ -2,11 +2,11 @@
 
 Browser entry point for [tpt-nova-viz](../../README.md). A volume is held in WebAssembly memory, and one slice at a time is drawn on the CPU into RGBA bytes. The page in [`web/`](../../web/) puts those bytes on a `<canvas>` with `ImageData`.
 
-This is a slice viewer. It is not the WebGPU path, and it has not been tested in a browser yet. The crate is built with [wasm-bindgen](https://rustwasm.github.io/wasm-bindgen/); the build output is written to `web/pkg/`, which is git-ignored.
+This is a slice viewer. It is not the WebGPU path. The project has not run the page in a browser; the wasm calls the page makes were run under Node against the bundled samples. The crate is built with [wasm-bindgen](https://rustwasm.github.io/wasm-bindgen/); the build output is written to `web/pkg/`, which is git-ignored.
 
-## Why it does not depend on the volume crate
+## Readers and the slice rule
 
-`tpt-nova-viz-volume` does not build for `wasm32`: its GPU types are not `Send`, which the ECS requires. So this crate depends only on `tpt-nova-viz-core`, and repeats the slice and window/level rule from `tpt_nova_viz_volume::render_slice`. If that rule changes, change it here too.
+NRRD and DICOM are read by `tpt-nova-viz-volume`, which builds for `wasm32`. The slice and window/level rule is repeated here from `tpt_nova_viz_volume::render_slice`, so the page does not depend on the renderer. If that rule changes, change it here too.
 
 ## Build
 
@@ -29,7 +29,7 @@ python -m http.server 8000
 # then open http://localhost:8000
 ```
 
-The page draws a synthetic phantom on load, so it works without a data file. The **Rebuild phantom** button regenerates it.
+The page draws a synthetic phantom on load, so it works without a data file. Drop an NRRD file (`.nrrd` or `.nhdr`) onto the page, or drop the DICOM files of one series together. The **Open files** picker does the same. **Load NRRD sample** and **Load CT slice** open files the site ships with. The files are read in the browser and never uploaded. **Rebuild phantom** regenerates the phantom.
 
 ## JavaScript API
 
@@ -39,6 +39,8 @@ The module exports one class, `WebVolume`.
 |---|---|
 | `new WebVolume(nx, ny, nz, spacing, data)` | A volume from `data` (a `Float32Array`, x fastest, then y, then z) with `spacing` as three voxel sizes in metres. Fails if the lengths do not match. |
 | `WebVolume.phantom(side)` | A synthetic phantom `side` voxels along each edge. |
+| `WebVolume.fromNrrd(bytes)` | A volume from the bytes of an NRRD file (a `Uint8Array`). Fails on a malformed file. |
+| `WebVolume.fromDicom(files)` | A volume from DICOM files, one `Uint8Array` per file, in a JavaScript array. Fails on files that do not form one series.
 | `slice_count(axis)` | Number of slices along `axis`. |
 | `slice_size(axis)` | `[width, height]` in pixels of one slice. |
 | `spacing()` | The three voxel sizes. |
@@ -67,12 +69,12 @@ canvas.getContext("2d").putImageData(new ImageData(new Uint8ClampedArray(bytes),
 cargo test -p tpt-nova-viz-web
 ```
 
-The two native unit tests cover the slice orientation and window/level mapping, and the rejection of a data length that does not match the dimensions. Running the page in a browser is not automated yet.
+The native unit tests cover the slice orientation and window/level mapping, the rejection of a data length that does not match the dimensions, and loading the bundled NRRD sample. Running the page in a browser is not automated yet.
 
 ## Limitations
 
 - Slices only. No 3D view, no transfer function editor and no GPU rendering.
-- Not browser-tested in CI.
+- Not run in a browser by the project.
 - The whole volume is copied into WebAssembly memory, so large volumes are limited by the browser's memory.
 
 ## Part of tpt-nova-viz

@@ -151,6 +151,16 @@ pub fn sidebar(ui: &mut Ui, state: &mut ViewerState) {
     if ui.button("Keyboard shortcuts (?)") {
         state.show_shortcuts = !state.show_shortcuts;
     }
+    if !state.recent.is_empty() {
+        ui.label("Recent");
+        for path in state.recent.clone() {
+            let name = path.rsplit(['/', '\\']).next().unwrap_or(&path).to_owned();
+            if ui.button(&name) {
+                state.open_recent = Some(path);
+            }
+        }
+        ui.label("");
+    }
     ui.label("");
     ui.label("Save image as");
     ui.text_field("export path", &mut state.export_path);

@@ -2,12 +2,16 @@
 //! Browser entry point. A volume is held in the page's memory and one slice at a time is drawn
 //! on the CPU into RGBA bytes, which the page puts on a canvas with `ImageData`.
 //!
-//! This is not the WebGPU path. `tpt-nova-viz-volume` does not build for `wasm32` (its GPU types
-//! are not `Send`, which the ECS requires), so this crate depends only on `tpt-nova-viz-core`
-//! and repeats the slice and window/level rule from `tpt_nova_viz_volume::render_slice`. The
-//! page in `web/` shows the slice view only.
-use tpt_nova_viz_core::DVec3;
+//! This is not the WebGPU path. The slice and window/level rule is repeated here so the CPU slice
+//! view does not depend on the renderer. The volume readers (NRRD and DICOM) come from
+//! `tpt-nova-viz-volume`, which builds for `wasm32`. The page in `web/` shows the slice view.
+use tpt_nova_viz_core::{DVec3, VizError};
+use tpt_nova_viz_volume::{load_dicom_slices, load_nrrd, Volume};
 use wasm_bindgen::prelude::*;
+
+fn to_js(e: VizError) -> JsValue {
+    JsValue::from_str(&e.to_string())
+}
 
 /// Slice orientation, as the page passes it: 0 axial, 1 coronal, 2 sagittal.
 #[derive(Debug, Clone, Copy)]
@@ -64,6 +68,10 @@ impl WebVolume {
         })
     }
 
+    fn from_volume(volume: Volume) -> Result<Self, JsValue> {
+        Self::checked(volume.dims, volume.spacing, volume.data).map_err(|e| JsValue::from_str(&e))
+    }
+
     fn at(&self, x: usize, y: usize, z: usize) -> f32 {
         let [nx, ny, _] = self.dims;
         self.data[x + nx * (y + ny * z)]
@@ -114,6 +122,24 @@ impl WebVolume {
             }
         }
         Self::checked([n, n, n], DVec3::splat(spacing), data).map_err(|e| JsValue::from_str(&e))
+    }
+
+    /// A volume from the bytes of an NRRD file (`.nrrd` or `.nhdr` with its data).
+    #[wasm_bindgen(js_name = fromNrrd)]
+    pub fn from_nrrd(bytes: &[u8]) -> Result<WebVolume, JsValue> {
+        Self::from_volume(load_nrrd(bytes).map_err(to_js)?)
+    }
+
+    /// A volume from DICOM files, one `Uint8Array` per file. The slices are ordered by the
+    /// reader, not by the order of the array.
+    #[wasm_bindgen(js_name = fromDicom)]
+    pub fn from_dicom(files: &js_sys::Array) -> Result<WebVolume, JsValue> {
+        let bytes: Vec<Vec<u8>> = files
+            .iter()
+            .map(|f| js_sys::Uint8Array::new(&f).to_vec())
+            .collect();
+        let (volume, _) = load_dicom_slices(&bytes).map_err(to_js)?;
+        Self::from_volume(volume)
     }
 
     /// Number of slices along the axis (0 axial, 1 coronal, 2 sagittal).
@@ -179,6 +205,15 @@ mod tests {
         // Row 1 is y = 0 (values 0 and 1).
         assert_eq!(rgba[8], 0);
         assert_eq!(rgba[12], 255);
+    }
+
+    #[test]
+    fn the_bundled_nrrd_sample_becomes_a_64_cubed_volume() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../samples/ball.nrrd");
+        let bytes = std::fs::read(path).unwrap();
+        let v = WebVolume::from_nrrd(&bytes).unwrap();
+        assert_eq!(v.dims, [64, 64, 64]);
+        assert_eq!(v.slice_size(0).unwrap(), vec![64, 64]);
     }
 
     #[test]

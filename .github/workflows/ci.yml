@@ -108,8 +108,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
-      # The browser crate is CPU-only. tpt-nova-viz-volume does not build for wasm32 (see the
-      # crate's lib.rs), so this job checks the browser crate alone.
+      # The browser crate is CPU-only. It reads NRRD and DICOM through tpt-nova-viz-volume, which
+      # builds for wasm32, so this job checks the browser crate and its readers together.
       - run: cargo check -p tpt-nova-viz-web --target wasm32-unknown-unknown
 
   # The crates are publish = false, so cargo-semver-checks has no published release to compare

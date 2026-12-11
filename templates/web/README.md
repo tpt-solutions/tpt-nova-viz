@@ -1,7 +1,8 @@
 # Web
 
-A single page that draws a slice of a synthetic volume in the browser, using the WebAssembly
-build of `tpt-nova-viz-web`. It is a starting point for your own page.
+A single page that draws a slice of a volume in the browser, using the WebAssembly build of
+`tpt-nova-viz-web`. The page starts with a synthetic phantom. Drop an NRRD file or DICOM slices
+onto it to load your own data. It is a starting point for your own page.
 
 Build the package into this folder, then serve the folder with any static server:
 

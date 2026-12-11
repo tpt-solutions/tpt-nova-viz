@@ -52,6 +52,10 @@ pub fn run(frame_limit: Option<u32>, open: Option<PathBuf>) -> Result<(), Box<dy
         .build(&event_loop)
         .map_err(|e| e.to_string())?;
     let mut viewer = Viewer::new(phantom()?);
+    viewer.recent_file = crate::recent::config_file();
+    if let Some(file) = &viewer.recent_file {
+        viewer.state.recent = crate::recent::load(file);
+    }
     if let Some(path) = open {
         viewer.open_path(&path);
     }
@@ -190,6 +194,11 @@ struct Viewer {
     /// The orbit of the CAD view, and where a drag in the viewport started.
     orbit: Orbit,
     drag_from: Option<[f32; 2]>,
+    /// Where a middle-button pan last saw the pointer.
+    pan_from: Option<[f32; 2]>,
+    middle_down: bool,
+    /// Where the recent-sources list is saved, when the viewer is run from `run`.
+    recent_file: Option<PathBuf>,
     /// The last file opened, so a session can name it.
     source: Option<(SourceKind, PathBuf)>,
     /// The mode a session asked for. It is applied when the session's source has loaded.
@@ -249,6 +258,9 @@ impl Viewer {
             cad_requested: false,
             orbit: Orbit::default(),
             drag_from: None,
+            pan_from: None,
+            middle_down: false,
+            recent_file: None,
             source: None,
             session_mode: None,
             drop_path: PathAssembler::new(),
@@ -297,7 +309,17 @@ impl Viewer {
             SourceKind::Session => unreachable!("session files are handled above"),
         }
         self.source = Some((kind, path.to_path_buf()));
+        self.remember(path);
         self.state.status = format!("Opening {text} ...");
+    }
+
+    /// Adds `path` to the recent sources and saves the list, when a list file is set.
+    fn remember(&mut self, path: &Path) {
+        crate::recent::push(&mut self.state.recent, &path.display().to_string());
+        if let Some(file) = &self.recent_file {
+            // A list that cannot be saved is not worth stopping the viewer for.
+            let _ = crate::recent::save(file, &self.state.recent);
+        }
     }
 
     /// Restores the view a session saved, then opens its source. A session that names another
@@ -322,6 +344,7 @@ impl Viewer {
             yaw: session.yaw,
             pitch: session.pitch,
             zoom: session.zoom,
+            pan: [session.pan_x, session.pan_y],
         };
         self.session_mode = Some(mode);
         self.open_path(source);
@@ -344,6 +367,8 @@ impl Viewer {
             yaw: self.orbit.yaw,
             pitch: self.orbit.pitch,
             zoom: self.orbit.zoom,
+            pan_x: self.orbit.pan[0],
+            pan_y: self.orbit.pan[1],
         };
         let path = session_path(&source);
         self.state.status = match write_session(&path, &session) {
@@ -408,6 +433,17 @@ impl Viewer {
             self.orbit.drag(p[0] - from[0], p[1] - from[1]);
             self.drag_from = Some(p);
         }
+        // Middle-button drag pans. It starts inside the viewport and carries on out of it.
+        if self.middle_down && self.pan_from.is_none() && in_view {
+            self.pan_from = Some(p);
+        }
+        if !self.middle_down {
+            self.pan_from = None;
+        }
+        if let Some(from) = self.pan_from {
+            self.orbit.pan_by(p[0] - from[0], p[1] - from[1], vw, vh);
+            self.pan_from = Some(p);
+        }
         if in_view && self.input.scroll != 0.0 {
             self.orbit.zoom_by(self.input.scroll);
         }
@@ -434,6 +470,8 @@ impl Viewer {
                     self.input.down = false;
                     self.input.released = true;
                 }
+                (MouseButton::Middle, ElementState::Pressed) => self.middle_down = true,
+                (MouseButton::Middle, ElementState::Released) => self.middle_down = false,
                 (MouseButton::Right, ElementState::Pressed) => self.right_pressed = true,
                 _ => {}
             },
@@ -994,6 +1032,9 @@ impl Viewer {
     /// Starts a background read when the Load button was pressed, and takes the result of a
     /// finished read. The read itself runs on a worker thread.
     fn update_load(&mut self) {
+        if let Some(path) = self.state.open_recent.take() {
+            self.open_path(Path::new(&path));
+        }
         if self.state.load_requested {
             self.state.load_requested = false;
             if self.loading.is_some() {
@@ -1185,6 +1226,7 @@ mod tests {
             yaw: 0.25,
             pitch: -0.4,
             zoom: 1.5,
+            pan: [0.1, -0.2],
         };
         viewer.save_session();
         let saved = dir.join("session-source.obj.nviz.json");
@@ -1215,6 +1257,8 @@ mod tests {
             yaw: 0.0,
             pitch: 0.0,
             zoom: 1.0,
+            pan_x: 0.0,
+            pan_y: 0.0,
         };
         write_session(&looping, &session).unwrap();
         let mut viewer = Viewer::new(phantom().unwrap());

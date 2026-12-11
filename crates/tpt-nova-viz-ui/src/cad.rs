@@ -35,26 +35,35 @@ pub fn render_cad_image(
     );
     let light = DVec3::from_array(LIGHT);
     let drawn = render_model(model, &view, width, height, light, "phong")?;
-    over_background(&mut base, &drawn);
+    // The pan is a fraction of the viewport, so the offset is in pixels here.
+    let dx = (orbit.pan[0] * f64::from(width)).round() as i64;
+    let dy = (orbit.pan[1] * f64::from(height)).round() as i64;
+    over_background(&mut base, &drawn, dx, dy);
     Ok(base)
 }
 
-/// Draws a straight-alpha image over the opaque `base`.
-fn over_background(base: &mut RgbaImage, src: &RgbaImage) {
-    for y in 0..base.height.min(src.height) {
-        for x in 0..base.width.min(src.width) {
+/// Draws a straight-alpha image over the opaque `base`, moved by `(dx, dy)` pixels. Pixels that
+/// land outside `base` are dropped.
+fn over_background(base: &mut RgbaImage, src: &RgbaImage, dx: i64, dy: i64) {
+    for y in 0..src.height {
+        for x in 0..src.width {
+            let (tx, ty) = (i64::from(x) + dx, i64::from(y) + dy);
+            if tx < 0 || ty < 0 || tx >= i64::from(base.width) || ty >= i64::from(base.height) {
+                continue;
+            }
             let s = src.get(x, y);
             let a = f32::from(s[3]) / 255.0;
             if a <= 0.0 {
                 continue;
             }
-            let d = base.get(x, y);
+            let (tx, ty) = (tx as u32, ty as u32);
+            let d = base.get(tx, ty);
             let mix = |i: usize| {
                 (f32::from(s[i]) * a + f32::from(d[i]) * (1.0 - a))
                     .round()
                     .clamp(0.0, 255.0) as u8
             };
-            base.set(x, y, [mix(0), mix(1), mix(2), 255]);
+            base.set(tx, ty, [mix(0), mix(1), mix(2), 255]);
         }
     }
 }
@@ -66,13 +75,17 @@ const PITCH_LIMIT: f64 = 1.5;
 /// Zoom factor per wheel step, and the range the zoom may take.
 const ZOOM_STEP: f64 = 1.1;
 pub const ZOOM_RANGE: (f64, f64) = (0.05, 20.0);
+/// The pan may move the model by up to one viewport from the centre.
+pub const PAN_LIMIT: f64 = 1.0;
 
-/// The orbit camera: yaw and pitch in radians, and a zoom on the framing distance.
+/// The orbit camera: yaw and pitch in radians, a zoom on the framing distance, and a pan as a
+/// fraction of the viewport.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Orbit {
     pub yaw: f64,
     pub pitch: f64,
     pub zoom: f64,
+    pub pan: [f64; 2],
 }
 
 impl Default for Orbit {
@@ -81,6 +94,7 @@ impl Default for Orbit {
             yaw: std::f64::consts::FRAC_PI_4,
             pitch: 0.5,
             zoom: 1.0,
+            pan: [0.0, 0.0],
         }
     }
 }
@@ -90,6 +104,15 @@ impl Orbit {
     pub fn drag(&mut self, dx: f32, dy: f32) {
         self.yaw -= f64::from(dx) * ORBIT_RATE;
         self.pitch = (self.pitch + f64::from(dy) * ORBIT_RATE).clamp(-PITCH_LIMIT, PITCH_LIMIT);
+    }
+
+    /// Moves the model by a pointer drag of `dx` and `dy` pixels in a `vw` by `vh` viewport.
+    pub fn pan_by(&mut self, dx: f32, dy: f32, vw: u32, vh: u32) {
+        if vw == 0 || vh == 0 {
+            return;
+        }
+        self.pan[0] = (self.pan[0] + f64::from(dx) / f64::from(vw)).clamp(-PAN_LIMIT, PAN_LIMIT);
+        self.pan[1] = (self.pan[1] + f64::from(dy) / f64::from(vh)).clamp(-PAN_LIMIT, PAN_LIMIT);
     }
 
     /// Zooms by `steps` wheel steps: positive zooms in, negative zooms out.
@@ -129,6 +152,36 @@ impl PendingCad {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_pan_is_a_fraction_of_the_viewport_and_stays_in_range() {
+        let mut o = Orbit::default();
+        o.pan_by(50.0, -20.0, 100, 200);
+        assert_eq!(o.pan, [0.5, -0.1]);
+        o.pan_by(1000.0, 0.0, 100, 200);
+        assert_eq!(o.pan[0], PAN_LIMIT);
+        o.pan_by(5.0, 5.0, 0, 200);
+        assert_eq!(o.pan[0], PAN_LIMIT, "a zero-size viewport changes nothing");
+    }
+
+    #[test]
+    fn a_shifted_image_lands_at_its_offset_and_drops_what_leaves() {
+        let mut base = RgbaImage::new(4, 4);
+        fill_rect(&mut base, 0, 0, 4, 4, [0, 0, 0, 255]);
+        let mut src = RgbaImage::new(2, 2);
+        fill_rect(&mut src, 0, 0, 2, 2, [255, 255, 255, 255]);
+        super::over_background(&mut base, &src, 1, 1);
+        assert_eq!(base.get(1, 1), [255, 255, 255, 255]);
+        assert_eq!(base.get(2, 2), [255, 255, 255, 255]);
+        assert_eq!(base.get(0, 0), [0, 0, 0, 255]);
+        assert_eq!(base.get(3, 3), [0, 0, 0, 255]);
+        super::over_background(&mut base, &src, 3, 3);
+        assert_eq!(
+            base.get(3, 3),
+            [255, 255, 255, 255],
+            "only the corner lands inside"
+        );
+    }
+
     use super::*;
 
     #[test]
