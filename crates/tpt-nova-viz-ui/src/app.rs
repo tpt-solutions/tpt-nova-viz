@@ -639,8 +639,9 @@ impl Viewer {
     fn draw_slice(&mut self, canvas: &mut RgbaImage, vw: u32, vh: u32) {
         self.slice_rect = None;
         let Some(img) = &self.slice_img else { return };
-        // A zero-size slice has nothing to draw, and `height - 1` below would underflow.
-        if img.width == 0 || img.height == 0 {
+        // A zero-size slice or viewport has nothing to draw. A minimized window has a 0 x 0
+        // viewport, and `clamp(1, 0)` panics, so this check must come first.
+        if img.width == 0 || img.height == 0 || vw == 0 || vh == 0 {
             return;
         }
         let scale = (vw as f32 / img.width as f32).min(vh as f32 / img.height as f32);
@@ -1099,6 +1100,22 @@ mod tests {
 
     fn bracket() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/bracket.obj")
+    }
+
+    #[test]
+    fn a_minimized_or_empty_window_draws_the_slice_without_panicking() {
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.slice_img = Some(RgbaImage::new(8, 8));
+        let mut canvas = RgbaImage::new(64, 64);
+        // A minimized window reports a 0 x 0 viewport: clamp(1, 0) used to panic here.
+        viewer.draw_slice(&mut canvas, 0, 0);
+        viewer.draw_slice(&mut canvas, 0, 40);
+        viewer.draw_slice(&mut canvas, 40, 0);
+        assert!(viewer.slice_rect.is_none());
+        // An empty slice image draws nothing either.
+        viewer.slice_img = Some(RgbaImage::new(0, 0));
+        viewer.draw_slice(&mut canvas, 40, 40);
+        assert!(viewer.slice_rect.is_none());
     }
 
     #[test]

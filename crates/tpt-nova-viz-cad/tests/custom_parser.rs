@@ -39,7 +39,7 @@ impl CadParser for TriParser {
                     numbers.len()
                 )));
             }
-            for corner in numbers.chunks_exact(3) {
+            for corner in numbers.as_chunks::<3>().0 {
                 vertices.push(Vec3::new(corner[0], corner[1], corner[2]));
             }
         }

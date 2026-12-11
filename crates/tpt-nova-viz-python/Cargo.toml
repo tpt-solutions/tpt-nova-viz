@@ -23,4 +23,7 @@ tpt-nova-viz-pointcloud.workspace = true
 tpt-nova-viz-export.workspace = true
 tpt-nova-viz-volume.workspace = true
 tpt-nova-viz-cli = { path = "../tpt-nova-viz-cli" }
-pyo3 = { version = "0.30", features = ["extension-module"] }
+# `extension-module` is not set here: it stops pyo3 from linking libpython, which
+# breaks `cargo test` (the lib test binary is a normal executable). maturin turns
+# it on for the wheel build via `features` in pyproject.toml.
+pyo3 = { version = "0.30" }
