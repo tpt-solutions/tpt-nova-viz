@@ -113,6 +113,8 @@ pub struct CadMetadata {
     pub created: Option<time::OffsetDateTime>,
     pub units: CadUnits,
     pub properties: HashMap<String, String>,
+    /// Problems that did not stop the load, such as a material library that is not on disk.
+    pub warnings: Vec<String>,
 }
 
 /// One assembly node: a part (with meshes) or a sub-assembly (with children).

@@ -59,17 +59,27 @@ pub fn parse_obj(text: &str, base_dir: Option<&Path>) -> VizResult<CadParts> {
             }
             "mtllib" => {
                 for file in tok {
-                    if let Some(dir) = base_dir {
-                        // A reference that escapes the model's folder is an error. A missing
-                        // file is still tolerated, as before.
-                        let path = crate::gltf::join_relative(dir, file)?;
-                        if let Ok(src) = std::fs::read_to_string(path) {
+                    // A reference that escapes the model's folder is an error. A library that
+                    // cannot be read is a warning: the faces keep the default material.
+                    let Some(dir) = base_dir else {
+                        parts.metadata.warnings.push(format!(
+                            "material library {file:?} not loaded: no folder to read it from"
+                        ));
+                        continue;
+                    };
+                    let path = crate::gltf::join_relative(dir, file)?;
+                    match std::fs::read_to_string(&path) {
+                        Ok(src) => {
                             for m in parse_mtl(&src) {
                                 let id = materials.len();
                                 material_ids.insert(m.name.clone(), id);
                                 materials.push(m);
                             }
                         }
+                        Err(e) => parts.metadata.warnings.push(format!(
+                            "material library {file:?} not loaded ({}): faces use the default material",
+                            e.kind()
+                        )),
                     }
                 }
             }
@@ -252,6 +262,29 @@ pub fn parse_mtl(text: &str) -> Vec<CadMaterial> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn material_library_problems_are_warnings_and_escapes_are_errors() {
+        let dir = std::env::temp_dir().join("tpt-nova-viz-obj-mtl-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("good.mtl"), "newmtl steel\nKd 0.5 0.5 0.6\n").unwrap();
+        let triangle = "v 0 0 0\nv 1 0 0\nv 0 1 0\nusemtl steel\nf 1 2 3\n";
+
+        let ok = parse_obj(&format!("mtllib good.mtl\n{triangle}"), Some(&dir)).unwrap();
+        assert!(ok.metadata.warnings.is_empty());
+        assert!(ok.materials.iter().any(|m| m.name == "steel"));
+
+        let missing = parse_obj(&format!("mtllib nowhere.mtl\n{triangle}"), Some(&dir)).unwrap();
+        assert!(missing.metadata.warnings.iter().any(|w| w.contains("nowhere.mtl")));
+        // The faces still load, with the default material.
+        assert!(!missing.meshes.is_empty());
+
+        let no_folder = parse_obj(&format!("mtllib a.mtl\n{triangle}"), None).unwrap();
+        assert!(no_folder.metadata.warnings.iter().any(|w| w.contains("a.mtl")));
+
+        assert!(parse_obj(&format!("mtllib ../x.mtl\n{triangle}"), Some(&dir)).is_err());
+        assert!(parse_obj(&format!("mtllib %2e%2e/x.mtl\n{triangle}"), Some(&dir)).is_err());
+    }
 
     #[test]
     fn negative_indices_and_normals() {
