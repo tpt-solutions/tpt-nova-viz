@@ -21,11 +21,19 @@
 //! command line. Steps run in order and the first failure stops the job.
 use toml::{Table, Value};
 
-/// One planned step: the command-line arguments it expands to, and its position in the file.
+/// One planned step: the command-line arguments it expands to, its position in the file, and
+/// the file or folder paths it names. Callers that limit file access (the MCP server) check
+/// `paths` before running the step.
 #[derive(Debug, PartialEq)]
 pub struct Step {
     pub number: usize,
     pub argv: Vec<String>,
+    pub paths: Vec<String>,
+}
+
+/// Positional keys that name a file or folder, as opposed to a unit, axis or shell name.
+fn is_path_key(key: &str) -> bool {
+    matches!(key, "input" | "output" | "old" | "new")
 }
 
 /// Keys that are positional arguments, in the order the command takes them.
@@ -81,13 +89,17 @@ pub fn plan(text: &str) -> Result<Vec<Step>, String> {
                 .as_table()
                 .ok_or_else(|| format!("step {number} is not a table"))?;
             plan_step(step)
-                .map(|argv| Step { number, argv })
+                .map(|(argv, paths)| Step {
+                    number,
+                    argv,
+                    paths,
+                })
                 .map_err(|e| format!("step {number}: {e}"))
         })
         .collect()
 }
 
-fn plan_step(step: &Table) -> Result<Vec<String>, String> {
+fn plan_step(step: &Table) -> Result<(Vec<String>, Vec<String>), String> {
     let command = step
         .get("command")
         .and_then(Value::as_str)
@@ -108,11 +120,16 @@ fn plan_step(step: &Table) -> Result<Vec<String>, String> {
     }
 
     let mut argv = vec![command.to_string()];
+    let mut paths = Vec::new();
     for key in positional {
         let value = step
             .get(*key)
             .ok_or_else(|| format!("{command} needs `{key}`"))?;
-        argv.push(text_of(key, value)?);
+        let text = text_of(key, value)?;
+        if is_path_key(key) {
+            paths.push(text.clone());
+        }
+        argv.push(text);
     }
     // Measurement points, such as ["0,0,0", "10,0,0"], follow the positional arguments.
     if let Some(points) = step.get("points") {
@@ -136,7 +153,7 @@ fn plan_step(step: &Table) -> Result<Vec<String>, String> {
             }
         }
     }
-    Ok(argv)
+    Ok((argv, paths))
 }
 
 fn text_of(key: &str, value: &Value) -> Result<String, String> {
