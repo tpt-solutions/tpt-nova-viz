@@ -166,7 +166,7 @@ pub(crate) fn brep_faces(file: &StepFile, tessellator: &dyn CadTessellationDrive
     for (id, args) in file.find_all_with_ids("ADVANCED_FACE") {
         match planar_face(file, args, tessellator)
             .or_else(|| cylindrical_face(file, args, tessellator))
-            .or_else(|| crate::bspline::bspline_face(file, args))
+            .or_else(|| crate::bspline::bspline_face(file, args, tessellator))
         {
             Some((name, points, tris)) => out.faces.push(BrepFace {
                 id,
@@ -267,7 +267,11 @@ fn loop_points(file: &StepFile, bound: &[Param]) -> Option<Vec<DVec3>> {
 /// Joins every hole to `outer` with a bridge, so the result is one polygon with the holes cut out.
 /// The outline is made counter-clockwise and each hole clockwise, both about `normal`. Holes
 /// further right are bridged first, so each bridge is cast into the outline as it stands.
-fn bridge_holes(outer: &[DVec3], mut holes: Vec<Vec<DVec3>>, normal: DVec3) -> Option<Vec<DVec3>> {
+pub(crate) fn bridge_holes(
+    outer: &[DVec3],
+    mut holes: Vec<Vec<DVec3>>,
+    normal: DVec3,
+) -> Option<Vec<DVec3>> {
     if normal.normalize_or_zero() == DVec3::ZERO {
         return None;
     }

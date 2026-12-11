@@ -1741,8 +1741,8 @@ END-ISO-10303-21;
     }
 
     #[test]
-    fn trimmed_b_spline_patch_is_skipped_with_a_reason() {
-        // The loop covers only the lower-left quarter of the domain, so the patch is trimmed.
+    fn trimmed_b_spline_patch_covers_only_its_loop() {
+        // The loop covers only the lower-left quarter of the flat 1000 mm patch.
         let corners = [(0.0, 0.0), (500.0, 0.0), (500.0, 500.0), (0.0, 500.0)];
         let face = bspline_face(
             800,
@@ -1752,10 +1752,59 @@ END-ISO-10303-21;
             corners,
             true,
         );
-        match parse_step(brep_file(&face).as_bytes()) {
-            Err(VizError::Unsupported(m)) => assert!(m.contains("1 face"), "{m}"),
-            other => panic!("expected Unsupported, got {other:?}"),
-        }
+        let parts = parse_step(brep_file(&face).as_bytes()).unwrap();
+        assert_eq!(parts.meshes.len(), 1);
+        let (area, up) = planar_mesh_area_and_up(&parts.meshes[0]);
+        assert!((area - 250_000.0).abs() / 250_000.0 < 1e-9, "area {area}");
+        assert!(up, "a triangle faces down");
+    }
+
+    #[test]
+    fn trimmed_warped_patch_maps_its_loop_through_the_nonlinear_parameters() {
+        // x = 1200 u - 200 u^2 and y = 1000 v, so the loop u in [0, 0.5], v in [0, 0.5] is the
+        // rectangle x in [0, 550], y in [0, 500]: area 275 000 mm^2. Finding the (u, v) of each
+        // loop point needs the inverse of the nonlinear x parameter.
+        let corners = [(0.0, 0.0), (550.0, 0.0), (550.0, 500.0), (0.0, 500.0)];
+        let face = bspline_face(
+            950,
+            "warped trim",
+            &[0.0, 600.0, 1000.0],
+            &[0.0, 500.0, 1000.0],
+            corners,
+            true,
+        );
+        let parts = parse_step(brep_file(&face).as_bytes()).unwrap();
+        assert_eq!(parts.meshes.len(), 1);
+        let (area, up) = planar_mesh_area_and_up(&parts.meshes[0]);
+        assert!((area - 275_000.0).abs() / 275_000.0 < 0.01, "area {area}");
+        assert!(up, "a triangle faces down");
+    }
+
+    #[test]
+    fn trimmed_b_spline_patch_with_a_hole_loses_the_hole() {
+        // The outer loop is the whole domain. A 500 mm square hole sits in its middle.
+        let outer = [(0.0, 0.0), (1000.0, 0.0), (1000.0, 1000.0), (0.0, 1000.0)];
+        let hole = [
+            (250.0, 250.0),
+            (750.0, 250.0),
+            (750.0, 750.0),
+            (250.0, 750.0),
+        ];
+        let b = 900;
+        let mut face = bspline_face(b, "holed", &[0.0, 1000.0], &[0.0, 1000.0], outer, true);
+        // Add a FACE_BOUND for the hole, with its own loop at the same base offset used by the
+        // helper, and list it in the face's bounds.
+        face = face.replace(
+            &format!("(#{})", b + 1081),
+            &format!("(#{},#{})", b + 1081, b + 2081),
+        );
+        face += &loop_entities(b + 2000, &hole, 0.0);
+        face += &format!("#{}=FACE_BOUND('',#{},.T.);\n", b + 2081, b + 2080);
+        let parts = parse_step(brep_file(&face).as_bytes()).unwrap();
+        assert_eq!(parts.meshes.len(), 1);
+        let (area, up) = planar_mesh_area_and_up(&parts.meshes[0]);
+        assert!((area - 750_000.0).abs() / 750_000.0 < 1e-9, "area {area}");
+        assert!(up, "a triangle faces down");
     }
     /// A rational quarter-disc of radius 1000 mm in the plane z = 0, written as a complex entity.
     /// Its u direction is a quadratic rational arc from (1000, 0) to (0, 1000), and its v direction
