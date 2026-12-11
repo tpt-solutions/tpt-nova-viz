@@ -1363,6 +1363,7 @@ version = "0.1.0"
 dependencies = [
  "pyo3",
  "tpt-nova-viz-cad",
+ "tpt-nova-viz-cli",
  "tpt-nova-viz-core",
  "tpt-nova-viz-export",
  "tpt-nova-viz-measure",
@@ -1381,6 +1382,10 @@ dependencies = [
 name = "tpt-nova-viz-ui"
 version = "0.1.0"
 dependencies = [
+ "serde",
+ "serde_json",
+ "tpt-nova-viz-cad",
+ "tpt-nova-viz-camera",
  "tpt-nova-viz-core",
  "tpt-nova-viz-export",
  "tpt-nova-viz-gpu",

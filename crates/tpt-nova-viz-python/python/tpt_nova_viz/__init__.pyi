@@ -9,4 +9,5 @@ from .tpt_nova_viz_native import (
     measure_volume as measure_volume,
     point_cloud_summary as point_cloud_summary,
     render_slice_file as render_slice_file,
+    run_job as run_job,
 )

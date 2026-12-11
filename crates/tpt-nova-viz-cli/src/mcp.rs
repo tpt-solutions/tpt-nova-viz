@@ -1,8 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! A Model Context Protocol server over stdio: newline-delimited JSON-RPC 2.0. It exposes the
 //! same operations as the command line, so an agent can inspect, measure, convert and render
-//! files and get back text or the path of a written image.
+//! files and get back text or the path of a written image. It also takes job files, adds notes
+//! to a model, and lists the bundled sample data as resources.
+use crate::app;
 use crate::commands::{self, parse_axis, parse_point, parse_units, RenderOptions};
+use crate::job;
+use crate::notes;
+use crate::view;
 use serde_json::{json, Value};
 use std::io::{self, BufRead, Read, Write};
 use std::panic::{self, AssertUnwindSafe};
@@ -146,7 +151,7 @@ pub fn handle(msg: &Value) -> Option<Value> {
             id,
             json!({
                 "protocolVersion": PROTOCOL_VERSION,
-                "capabilities": { "tools": {} },
+                "capabilities": { "tools": {}, "resources": {} },
                 "serverInfo": {
                     "name": "tpt-nova-viz",
                     "version": env!("CARGO_PKG_VERSION"),
@@ -155,6 +160,14 @@ pub fn handle(msg: &Value) -> Option<Value> {
         ),
         "ping" => ok(id, json!({})),
         "tools/list" => ok(id, json!({ "tools": tool_list() })),
+        "resources/list" => ok(id, json!({ "resources": resource_list() })),
+        "resources/read" => {
+            let uri = params.get("uri").and_then(Value::as_str).unwrap_or("");
+            match read_resource(uri) {
+                Ok(result) => ok(id, result),
+                Err(message) => error(id, -32602, &message),
+            }
+        }
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params
@@ -240,12 +253,175 @@ fn tool_list() -> Value {
                     "axis": { "type": "string", "enum": ["axial", "coronal", "sagittal"], "default": "axial" },
                     "index": { "type": "integer", "minimum": 0 },
                     "window": { "type": "number", "default": 1.0 },
-                    "level": { "type": "number", "default": 0.5 }
+                    "level": { "type": "number", "default": 0.5 },
+                    "view": { "type": "string", "enum": ["front", "top", "iso"], "default": "iso", "description": "For CAD models and point clouds." },
+                    "size": { "type": "string", "description": "WxH in pixels, for CAD models and point clouds.", "default": "800x600" }
                 },
                 "required": ["input", "output"]
             }
+        },
+        {
+            "name": "screenshot",
+            "description": "Snapshot a CAD model or point cloud to a PNG or JPEG, as the viewer frames it: standard front, top or iso view. This is a headless render of the file, not a capture of a live window.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "input": { "type": "string" },
+                    "output": { "type": "string" },
+                    "view": { "type": "string", "enum": ["front", "top", "iso"], "default": "iso" },
+                    "size": { "type": "string", "description": "WxH in pixels, such as 800x600.", "default": "800x600" }
+                },
+                "required": ["input", "output"]
+            }
+        },
+        {
+            "name": "annotate",
+            "description": "Add a note at a point of a CAD model. Notes go to a JSON sidecar file; the model file is not changed. Positions are in the model's own units.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "The CAD model." },
+                    "point": { "type": "string", "description": "x,y,z in the model's units." },
+                    "text": { "type": "string", "maxLength": 500 },
+                    "annotations": { "type": "string", "description": "The JSON sidecar to add the note to. Created if it does not exist." }
+                },
+                "required": ["path", "point", "text", "annotations"]
+            }
+        },
+        {
+            "name": "run_job",
+            "description": "Run a job file (TOML with [[step]] tables, the same as tpt-nova-viz run). Every file a step names must be inside the allowed folders. Steps run in order; the first failure stops the job and the steps that finished are still reported.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "path": { "type": "string", "description": "The job file." } },
+                "required": ["path"]
+            }
         }
     ])
+}
+
+/// Sample data bundled with the source tree, listed as resources. Only text formats are listed,
+/// so every resource can be sent as text.
+const SAMPLE_URI: &str = "tpt-nova-viz://samples/";
+const SAMPLE_EXTENSIONS: &[&str] = &[
+    "obj", "mtl", "pts", "xyz", "stp", "step", "gltf", "toml", "md", "txt", "json",
+];
+
+/// The sample folder: in the source tree when built from it, otherwise `samples` in the current
+/// folder. `None` when neither exists, in which case no resources are listed.
+fn sample_dir() -> Option<PathBuf> {
+    [
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples"),
+        PathBuf::from("samples"),
+    ]
+    .into_iter()
+    .find(|p| p.is_dir())
+}
+
+fn sample_names() -> Vec<String> {
+    let Some(dir) = sample_dir() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .flatten()
+        .filter(|e| e.path().is_file())
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|name| {
+            Path::new(name)
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| SAMPLE_EXTENSIONS.contains(&x.to_ascii_lowercase().as_str()))
+        })
+        .collect();
+    names.sort();
+    names
+}
+
+fn resource_list() -> Value {
+    let items: Vec<Value> = sample_names()
+        .into_iter()
+        .map(|name| {
+            json!({
+                "uri": format!("{SAMPLE_URI}{name}"),
+                "name": name,
+                "description": "Bundled sample data",
+                "mimeType": "text/plain",
+            })
+        })
+        .collect();
+    json!(items)
+}
+
+/// Reads one sample. The name must match a listed file exactly, so a request cannot reach
+/// outside the sample folder.
+fn read_resource(uri: &str) -> Result<Value, String> {
+    let name = uri
+        .strip_prefix(SAMPLE_URI)
+        .ok_or_else(|| format!("unknown resource {uri:?}"))?;
+    if !sample_names().iter().any(|n| n == name) {
+        return Err(format!("no sample named {name:?}"));
+    }
+    let dir = sample_dir().ok_or("the sample folder is not available")?;
+    let text = std::fs::read_to_string(dir.join(name)).map_err(|e| e.to_string())?;
+    Ok(json!({
+        "contents": [{ "uri": uri, "mimeType": "text/plain", "text": text }]
+    }))
+}
+
+/// Shared by `render` and `screenshot`: the same options as the command line.
+fn render_tool(args: &Value) -> Result<String, String> {
+    let mut opts = RenderOptions::default();
+    if let Some(axis) = args.get("axis").and_then(Value::as_str) {
+        opts.axis = parse_axis(axis)?;
+    }
+    if let Some(index) = args.get("index").and_then(Value::as_u64) {
+        opts.index = Some(index as usize);
+    }
+    if let Some(w) = args.get("window").and_then(Value::as_f64) {
+        opts.window = w as f32;
+    }
+    if let Some(l) = args.get("level").and_then(Value::as_f64) {
+        opts.level = l as f32;
+    }
+    if let Some(v) = args.get("view").and_then(Value::as_str) {
+        opts.view = view::parse_view(v)?;
+    }
+    if let Some(s) = args.get("size").and_then(Value::as_str) {
+        let (w, h) = view::parse_size(s)?;
+        opts.width = w;
+        opts.height = h;
+    }
+    commands::render(&path_arg(args, "input")?, &path_arg(args, "output")?, &opts)
+}
+
+/// Runs a job file. Every file a step names is checked against the allowed folders before the
+/// first step runs. If a step fails, the output of the steps before it is kept in the error.
+fn run_job_tool(args: &Value) -> Result<String, String> {
+    let job_path = path_arg(args, "path")?;
+    let text =
+        std::fs::read_to_string(&job_path).map_err(|e| format!("cannot read the job: {e}"))?;
+    let steps = job::plan(&text)?;
+    let roots = current_roots()?;
+    for step in &steps {
+        for path in &step.paths {
+            confine(path, &roots).map_err(|e| format!("step {}: {e}", step.number))?;
+        }
+    }
+    let mut lines: Vec<String> = Vec::new();
+    match app::run_job(&steps, |line| lines.push(line)) {
+        Ok(()) => Ok(lines.join("\n")),
+        Err(failure) => {
+            let done = lines.join("\n");
+            if done.is_empty() {
+                Err(failure.to_string())
+            } else {
+                Err(format!("{done}\n{failure}"))
+            }
+        }
+    }
 }
 
 fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
@@ -283,22 +459,14 @@ fn call_tool(name: &str, args: &Value) -> Result<String, String> {
         }
         "convert" => commands::convert(&path_arg(args, "input")?, &path_arg(args, "output")?),
         "diff" => commands::diff(&path_arg(args, "old")?, &path_arg(args, "new")?),
-        "render" => {
-            let mut opts = RenderOptions::default();
-            if let Some(axis) = args.get("axis").and_then(Value::as_str) {
-                opts.axis = parse_axis(axis)?;
-            }
-            if let Some(index) = args.get("index").and_then(Value::as_u64) {
-                opts.index = Some(index as usize);
-            }
-            if let Some(w) = args.get("window").and_then(Value::as_f64) {
-                opts.window = w as f32;
-            }
-            if let Some(l) = args.get("level").and_then(Value::as_f64) {
-                opts.level = l as f32;
-            }
-            commands::render(&path_arg(args, "input")?, &path_arg(args, "output")?, &opts)
+        "render" | "screenshot" => render_tool(args),
+        "annotate" => {
+            let model = path_arg(args, "path")?;
+            let sidecar = path_arg(args, "annotations")?;
+            let position = parse_point(str_arg(args, "point")?)?;
+            notes::add_note(&model, &sidecar, position, str_arg(args, "text")?)
         }
+        "run_job" => run_job_tool(args),
         other => Err(format!("unknown tool {other:?}")),
     }
 }
@@ -339,7 +507,19 @@ mod tests {
             .iter()
             .map(|t| t["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["info", "measure", "convert", "diff", "render"]);
+        assert_eq!(
+            names,
+            [
+                "info",
+                "measure",
+                "convert",
+                "diff",
+                "render",
+                "screenshot",
+                "annotate",
+                "run_job"
+            ]
+        );
     }
 
     #[test]
@@ -351,9 +531,7 @@ mod tests {
 
     #[test]
     fn measure_distance_over_the_wire_uses_the_given_units() {
-        let dir = std::env::temp_dir().join("tpt-nova-viz-cli-test");
-        std::fs::create_dir_all(&dir).unwrap();
-        set_roots(vec![std::env::temp_dir()]);
+        let dir = shared_test_root();
         let obj = dir.join("line.obj");
         std::fs::write(&obj, "v 0 0 0\nv 10 0 0\nv 0 10 0\nf 1 2 3\n").unwrap();
         let reply = call(
@@ -371,6 +549,181 @@ mod tests {
         let text = reply["result"]["content"][0]["text"].as_str().unwrap();
         assert_eq!(text, "distance: 10.0000 cm");
         assert_eq!(reply["result"]["isError"], false);
+    }
+
+    /// The server's allowed folder is process-wide, so every test that depends on it uses this
+    /// one folder. Tests that set different roots would race when run in parallel.
+    fn shared_test_root() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join("tpt-nova-viz-mcp-root");
+        std::fs::create_dir_all(&dir).unwrap();
+        set_roots(vec![dir.clone()]);
+        dir
+    }
+
+    fn tool_text(reply: &Value) -> &str {
+        reply["result"]["content"][0]["text"].as_str().unwrap()
+    }
+
+    #[test]
+    fn run_job_runs_steps_inside_the_roots_and_refuses_the_rest() {
+        let root = shared_test_root();
+        let model = root.join("job-model.obj");
+        std::fs::write(&model, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        let job = root.join("good.toml");
+        std::fs::write(
+            &job,
+            format!(
+                "[[step]]\ncommand = \"info\"\ninput = {:?}\n\n[[step]]\ncommand = \"measure\"\ninput = {:?}\nkind = \"area\"\n",
+                model.display().to_string(),
+                model.display().to_string()
+            ),
+        )
+        .unwrap();
+        let reply = call(
+            "tools/call",
+            json!({ "name": "run_job", "arguments": { "path": job.display().to_string() } }),
+        );
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        assert!(tool_text(&reply).contains("step 1: CAD model"), "{reply}");
+        assert!(
+            tool_text(&reply).contains("step 2: surface area"),
+            "{reply}"
+        );
+
+        // A step that names a file outside the roots stops the job before anything runs.
+        let outside = root.parent().unwrap().join("secret-job-input.obj");
+        let bad = root.join("bad.toml");
+        std::fs::write(
+            &bad,
+            format!(
+                "[[step]]\ncommand = \"info\"\ninput = {:?}\n",
+                model.display().to_string()
+            ) + &format!(
+                "\n[[step]]\ncommand = \"convert\"\ninput = {:?}\noutput = {:?}\n",
+                outside.display().to_string(),
+                root.join("out.stl").display().to_string()
+            ),
+        )
+        .unwrap();
+        let reply = call(
+            "tools/call",
+            json!({ "name": "run_job", "arguments": { "path": bad.display().to_string() } }),
+        );
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        // Every path is checked before the first step runs, so nothing ran.
+        assert!(tool_text(&reply).contains("step 2"), "{reply}");
+        assert!(tool_text(&reply).contains("outside"), "{reply}");
+        assert!(!tool_text(&reply).contains("step 1:"), "{reply}");
+        assert!(!root.join("out.stl").exists());
+    }
+
+    #[test]
+    fn annotate_adds_a_note_to_a_sidecar_inside_the_roots() {
+        let root = shared_test_root();
+        let model = root.join("annotated.obj");
+        std::fs::write(&model, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        let sidecar = root.join("annotated.notes.json");
+        let _ = std::fs::remove_file(&sidecar);
+        let reply = call(
+            "tools/call",
+            json!({
+                "name": "annotate",
+                "arguments": {
+                    "path": model.display().to_string(),
+                    "point": "0.5,0.5,0",
+                    "text": "check this edge",
+                    "annotations": sidecar.display().to_string()
+                }
+            }),
+        );
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        assert!(tool_text(&reply).starts_with("note 1 added"), "{reply}");
+        let doc: Value = serde_json::from_str(&std::fs::read_to_string(&sidecar).unwrap()).unwrap();
+        assert_eq!(doc["notes"][0]["text"], "check this edge");
+
+        let outside = root.parent().unwrap().join("elsewhere.json");
+        let reply = call(
+            "tools/call",
+            json!({
+                "name": "annotate",
+                "arguments": {
+                    "path": model.display().to_string(),
+                    "point": "0,0,0",
+                    "text": "x",
+                    "annotations": outside.display().to_string()
+                }
+            }),
+        );
+        assert_eq!(reply["result"]["isError"], true, "{reply}");
+        assert!(!outside.exists());
+    }
+
+    #[test]
+    fn bundled_samples_are_listed_and_read_as_resources() {
+        let list = call("resources/list", json!({}));
+        let uris: Vec<&str> = list["result"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r["uri"].as_str().unwrap())
+            .collect();
+        assert!(
+            uris.contains(&"tpt-nova-viz://samples/bracket.obj"),
+            "{list}"
+        );
+        // Binary samples are not listed, because resources are sent as text.
+        assert!(!uris.iter().any(|u| u.ends_with(".las")), "{list}");
+
+        let read = call(
+            "resources/read",
+            json!({ "uri": "tpt-nova-viz://samples/bracket.obj" }),
+        );
+        let text = read["result"]["contents"][0]["text"].as_str().unwrap();
+        assert!(text.lines().any(|l| l.starts_with("v ")), "{read}");
+
+        // A name that is not a listed sample is refused, including traversal forms.
+        for uri in [
+            "tpt-nova-viz://samples/../Cargo.toml",
+            "tpt-nova-viz://samples/nope.obj",
+            "file:///etc/passwd",
+        ] {
+            let reply = call("resources/read", json!({ "uri": uri }));
+            assert_eq!(reply["error"]["code"], -32602, "{uri}: {reply}");
+        }
+    }
+
+    #[test]
+    fn screenshot_and_render_take_view_and_size() {
+        let root = shared_test_root();
+        let model = root.join("shot.obj");
+        std::fs::write(&model, "v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n").unwrap();
+        let out = root.join("shot.png");
+        let reply = call(
+            "tools/call",
+            json!({
+                "name": "screenshot",
+                "arguments": {
+                    "input": model.display().to_string(),
+                    "output": out.display().to_string(),
+                    "view": "top",
+                    "size": "120x90"
+                }
+            }),
+        );
+        assert_eq!(reply["result"]["isError"], false, "{reply}");
+        assert!(out.exists());
+        let bad = call(
+            "tools/call",
+            json!({
+                "name": "render",
+                "arguments": {
+                    "input": model.display().to_string(),
+                    "output": out.display().to_string(),
+                    "size": "99999x2"
+                }
+            }),
+        );
+        assert_eq!(bad["result"]["isError"], true, "{bad}");
     }
 
     #[test]

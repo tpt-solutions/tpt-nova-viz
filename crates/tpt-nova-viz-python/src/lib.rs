@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
-//! Python bindings. The crate depends on the library crates directly, not on the command-line
-//! crate, so the two front ends stay separate. Errors become `ValueError`.
-use pyo3::exceptions::PyValueError;
+//! Python bindings. Most functions call the library crates directly. `run_job` uses the
+//! command-line library, so a Python job runs exactly the steps the `run` command runs. Errors
+//! become `ValueError`, or `RuntimeError` when a job step fails.
+use pyo3::exceptions::{PyRuntimeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::PyDict;
 use std::path::Path;
 use tpt_nova_viz_cad::{load_cad, CadModel, CadUnits};
+use tpt_nova_viz_cli::{app, job};
 use tpt_nova_viz_core::{Aabb, DVec3, RgbaImage};
 use tpt_nova_viz_export::{write_gltf, write_image, write_obj, write_stl_binary};
 use tpt_nova_viz_measure::{polygon_area, triangle_mesh_volume};
@@ -135,6 +137,27 @@ fn read_volume(path: &Path) -> PyResult<Volume> {
 }
 
 /// Renders one slice of a volume (NRRD or DICOM folder) to PNG or JPEG, by the output extension.
+/// Runs a job file, as `tpt-nova-viz run` does, and returns one line per step. Relative paths
+/// in the job are relative to the Python process's working directory. If a step fails, the
+/// error message includes the lines from the steps that finished.
+#[pyfunction]
+fn run_job(path: &str) -> PyResult<Vec<String>> {
+    let text =
+        std::fs::read_to_string(path).map_err(|e| value_err(format!("cannot read {path}: {e}")))?;
+    let steps = job::plan(&text).map_err(value_err)?;
+    let mut lines: Vec<String> = Vec::new();
+    if let Err(failure) = app::run_job(&steps, |line| lines.push(line)) {
+        let done = lines.join("\n");
+        let message = if done.is_empty() {
+            failure.to_string()
+        } else {
+            format!("{done}\n{failure}")
+        };
+        return Err(PyRuntimeError::new_err(message));
+    }
+    Ok(lines)
+}
+
 /// Values are normalised to 0..1 over the volume's range, so window and level are fractions.
 #[pyfunction]
 #[pyo3(signature = (input, output, axis_name = "axial", index = None, window = 1.0, level = 0.5))]
@@ -175,6 +198,7 @@ fn tpt_nova_viz_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(point_cloud_summary, m)?)?;
     m.add_function(wrap_pyfunction!(convert, m)?)?;
     m.add_function(wrap_pyfunction!(render_slice_file, m)?)?;
+    m.add_function(wrap_pyfunction!(run_job, m)?)?;
     Ok(())
 }
 

@@ -1,0 +1,162 @@
+// SPDX-License-Identifier: MIT OR Apache-2.0
+//! Session files: the source and the view settings, saved as JSON so a view can be reopened.
+//! The file is `<source name>.nviz.json`, beside the source. Opening a session file opens its
+//! source and restores the view.
+use crate::open::SESSION_SUFFIX;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+
+/// The session format this build writes and reads.
+pub const SESSION_VERSION: u32 = 1;
+/// Largest session file that will be read. A session is a few hundred bytes.
+pub const MAX_SESSION_BYTES: u64 = 1 << 20;
+
+/// The view settings and the source they apply to. Modes and kinds are stored as words, so the
+/// file reads well and survives changes to the Rust enums.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Session {
+    pub version: u32,
+    /// The source path, as it was when saved.
+    pub source: String,
+    /// `volume`, `points` or `cad`.
+    pub kind: String,
+    /// `volume`, `points`, `cad` or `slice`.
+    pub mode: String,
+    pub window: f32,
+    pub level: f32,
+    pub point_size: f32,
+    pub yaw: f64,
+    pub pitch: f64,
+    pub zoom: f64,
+}
+
+/// The file a session for `source` is saved to: the source's name with `.nviz.json` appended,
+/// in the same folder.
+pub fn session_path(source: &Path) -> PathBuf {
+    let mut name = source
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_else(|| "session".into());
+    name.push(SESSION_SUFFIX);
+    source.with_file_name(name)
+}
+
+/// Checks a session read from disk: the version, the words, and the numbers.
+pub fn validate(s: &Session) -> Result<(), String> {
+    if s.version != SESSION_VERSION {
+        return Err(format!(
+            "session version {} is not supported; this viewer reads version {SESSION_VERSION}",
+            s.version
+        ));
+    }
+    if s.source.trim().is_empty() {
+        return Err("session names no source".into());
+    }
+    if !matches!(s.kind.as_str(), "volume" | "points" | "cad") {
+        return Err(format!("unknown source kind {:?}", s.kind));
+    }
+    if !matches!(s.mode.as_str(), "volume" | "points" | "cad" | "slice") {
+        return Err(format!("unknown view mode {:?}", s.mode));
+    }
+    let numbers = [
+        s.window as f64,
+        s.level as f64,
+        s.point_size as f64,
+        s.yaw,
+        s.pitch,
+        s.zoom,
+    ];
+    if numbers.iter().any(|v| !v.is_finite()) {
+        return Err("session has a number that is not finite".into());
+    }
+    if s.zoom <= 0.0 {
+        return Err("session zoom must be positive".into());
+    }
+    Ok(())
+}
+
+/// Reads and checks a session file.
+pub fn read_session(path: &Path) -> Result<Session, String> {
+    let len = std::fs::metadata(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?
+        .len();
+    if len > MAX_SESSION_BYTES {
+        return Err(format!(
+            "{} is larger than a session file can be",
+            path.display()
+        ));
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let session: Session =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    validate(&session)?;
+    Ok(session)
+}
+
+/// Writes a session file, replacing any earlier one at `path`.
+pub fn write_session(path: &Path, session: &Session) -> Result<(), String> {
+    let text = serde_json::to_string_pretty(session).map_err(|e| e.to_string())?;
+    std::fs::write(path, text).map_err(|e| format!("cannot write {}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample() -> Session {
+        Session {
+            version: SESSION_VERSION,
+            source: "models/bracket.obj".into(),
+            kind: "cad".into(),
+            mode: "cad".into(),
+            window: 0.8,
+            level: 0.4,
+            point_size: 2.0,
+            yaw: 0.78,
+            pitch: 0.5,
+            zoom: 1.25,
+        }
+    }
+
+    #[test]
+    fn a_session_round_trips_through_a_file() {
+        let dir = std::env::temp_dir().join("tpt-nova-viz-session-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = session_path(&dir.join("round-trip.obj"));
+        assert_eq!(path.file_name().unwrap(), "round-trip.obj.nviz.json");
+        write_session(&path, &sample()).unwrap();
+        assert_eq!(read_session(&path).unwrap(), sample());
+    }
+
+    #[test]
+    fn bad_sessions_are_refused_with_a_reason() {
+        let mut s = sample();
+        s.version = 2;
+        assert!(validate(&s).unwrap_err().contains("version 2"));
+        let mut s = sample();
+        s.mode = "turntable".into();
+        assert!(validate(&s).is_err());
+        let mut s = sample();
+        s.kind = "video".into();
+        assert!(validate(&s).is_err());
+        let mut s = sample();
+        s.zoom = 0.0;
+        assert!(validate(&s).is_err());
+        let mut s = sample();
+        s.source = "  ".into();
+        assert!(validate(&s).is_err());
+    }
+
+    #[test]
+    fn an_oversized_or_malformed_file_is_refused() {
+        let dir = std::env::temp_dir().join("tpt-nova-viz-session-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let big = dir.join("big.nviz.json");
+        std::fs::write(&big, vec![b' '; MAX_SESSION_BYTES as usize + 1]).unwrap();
+        assert!(read_session(&big).is_err());
+        let junk = dir.join("junk.nviz.json");
+        std::fs::write(&junk, "{\"version\": 1").unwrap();
+        assert!(read_session(&junk).is_err());
+    }
+}

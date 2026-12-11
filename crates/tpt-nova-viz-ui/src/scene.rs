@@ -41,6 +41,8 @@ pub enum ViewMode {
     Volume,
     /// One slice of the volume, with measurements made by clicking two points on it.
     Slice,
+    /// A CAD model, drawn with the CPU renderer. Drag to orbit, wheel to zoom.
+    Cad,
 }
 
 /// What the point view drew last frame, for the status bar.
@@ -463,7 +465,13 @@ mod tests {
     fn phantom_draws_a_volume() {
         let volume = Arc::new(phantom().unwrap());
         let state = ViewerState::default();
-        let content = crate::export::ExportContent::for_view(&state, &volume, None);
+        let content = crate::export::ExportContent::for_view(
+            &state,
+            &volume,
+            None,
+            None,
+            crate::cad::Orbit::default(),
+        );
         let img = crate::export::render_content(&content, 64, 64).unwrap();
         assert!(img.pixels.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
     }

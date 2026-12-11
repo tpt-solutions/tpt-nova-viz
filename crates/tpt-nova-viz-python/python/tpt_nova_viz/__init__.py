@@ -12,9 +12,11 @@ from .tpt_nova_viz_native import (
     measure_volume,
     point_cloud_summary,
     render_slice_file,
+    run_job,
 )
 
 __all__ = [
+    "run_job",
     "convert",
     "load_cad_summary",
     "measure_area",

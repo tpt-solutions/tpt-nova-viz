@@ -9,12 +9,14 @@
 mod camera;
 mod constraints;
 mod driver;
+mod framed;
 mod projection;
 mod systems;
 
 pub use camera::{CameraConstraints, VizCamera, VizCameraMode};
 pub use constraints::{damp, fit_distance};
 pub use driver::CameraControlDriver;
+pub use framed::framed_view;
 pub use projection::{
     FisheyeProjection, OrthographicProjection, PerspectiveProjection, ProjectionDriver,
 };

@@ -67,3 +67,46 @@ def test_render_slice_reads_a_dicom_folder(tmp_path):
 def test_render_slice_rejects_an_unknown_axis(tmp_path):
     with pytest.raises(ValueError):
         viz.render_slice_file(str(SAMPLES / "ball.nrrd"), str(tmp_path / "x.png"), axis_name="diagonal")
+
+
+def test_run_job_runs_each_step_and_reports_it(tmp_path):
+    bracket = SAMPLES / "bracket.obj"
+    out = tmp_path / "bracket.stl"
+    job = tmp_path / "job.toml"
+    # Literal TOML strings, so Windows paths need no escaping.
+    job.write_text(
+        f"[[step]]\ncommand = 'info'\ninput = '{bracket}'\n\n"
+        f"[[step]]\ncommand = 'convert'\ninput = '{bracket}'\noutput = '{out}'\n",
+        encoding="utf-8",
+    )
+    lines = viz.run_job(str(job))
+    assert len(lines) == 2
+    assert lines[0].startswith("step 1: CAD model")
+    assert out.exists()
+
+
+def test_run_job_failure_keeps_the_earlier_output(tmp_path):
+    bracket = SAMPLES / "bracket.obj"
+    job = tmp_path / "job.toml"
+    job.write_text(
+        f"[[step]]\ncommand = 'info'\ninput = '{bracket}'\n\n"
+        f"[[step]]\ncommand = 'info'\ninput = '{tmp_path / 'missing.obj'}'\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(RuntimeError) as err:
+        viz.run_job(str(job))
+    assert "step 1: CAD model" in str(err.value)
+    assert "step 2 failed" in str(err.value)
+
+
+def test_run_job_rejects_a_bad_job_before_running_anything(tmp_path):
+    out = tmp_path / "never.stl"
+    job = tmp_path / "job.toml"
+    job.write_text(
+        f"[[step]]\ncommand = 'convert'\ninput = '{SAMPLES / 'bracket.obj'}'\n"
+        f"output = '{out}'\nwindw = 1\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="windw"):
+        viz.run_job(str(job))
+    assert not out.exists()

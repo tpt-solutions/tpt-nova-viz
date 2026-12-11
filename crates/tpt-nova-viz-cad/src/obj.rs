@@ -275,12 +275,20 @@ mod tests {
         assert!(ok.materials.iter().any(|m| m.name == "steel"));
 
         let missing = parse_obj(&format!("mtllib nowhere.mtl\n{triangle}"), Some(&dir)).unwrap();
-        assert!(missing.metadata.warnings.iter().any(|w| w.contains("nowhere.mtl")));
+        assert!(missing
+            .metadata
+            .warnings
+            .iter()
+            .any(|w| w.contains("nowhere.mtl")));
         // The faces still load, with the default material.
         assert!(!missing.meshes.is_empty());
 
         let no_folder = parse_obj(&format!("mtllib a.mtl\n{triangle}"), None).unwrap();
-        assert!(no_folder.metadata.warnings.iter().any(|w| w.contains("a.mtl")));
+        assert!(no_folder
+            .metadata
+            .warnings
+            .iter()
+            .any(|w| w.contains("a.mtl")));
 
         assert!(parse_obj(&format!("mtllib ../x.mtl\n{triangle}"), Some(&dir)).is_err());
         assert!(parse_obj(&format!("mtllib %2e%2e/x.mtl\n{triangle}"), Some(&dir)).is_err());

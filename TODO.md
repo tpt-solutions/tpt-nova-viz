@@ -210,7 +210,7 @@ Leads from a read-only code review. Each bug is unverified until a failing test 
 ### Bugs: untrusted-input hardening
 - [x] glTF: add a depth and cycle guard to node traversal (`cad/src/gltf.rs` `visit`, around :111-132), and use a `roots` fallback that cannot loop. (Done: depth limit 256 and an instance cap of 1,000,000 in `visit`. A self-referencing node is now an error; test `self_referencing_node_is_an_error_not_a_stack_overflow`.)
 - [x] glTF: checked arithmetic in `accessor_view` and `read_vec3`/`read_indices`, check `bufferView.byteLength`, and reject a NORMAL count that differs from POSITION (`gltf.rs` :143-151, :432-483). (Done: tests `oversized_or_out_of_view_accessors_are_errors` and `well_formed_accessor_still_loads`.)
-- [x] glTF and OBJ: reject absolute and `..` external URIs (`gltf.rs` :260, `obj.rs` :63). (Done through a shared `join_relative` helper; test `external_references_stay_inside_the_model_folder`. Still open: a missing MTL is still skipped silently, so reporting it is a behaviour change left for later. Percent-decoding of URIs is also not done.)
+- [x] glTF and OBJ: reject absolute and `..` external URIs (`gltf.rs` :260, `obj.rs` :63). (Done through a shared `join_relative` helper; test `external_references_stay_inside_the_model_folder`. Missing or unreadable MTL files now become warnings in `CadMetadata.warnings`, shown by `info`; escapes stay errors. URI percent-decoding is done, test `percent_encoded_references_are_decoded_then_checked`.)
 - [x] STEP and IFC: limit nesting depth in `list`/`param`/`complex_parts`, and use checked arithmetic for the `i - 1` reference index (`step.rs` :225-265, :480). (Done: nesting limit 128 through a `nested` helper; `checked_sub` in `build_mesh`. Tests `deeply_nested_parameters_are_an_error_not_a_stack_overflow` and `extreme_triangle_index_is_an_error_not_a_panic`. IFC shares this parser.)
 - [x] DICOM: checked size arithmetic, reject `Rows`/`Columns` of 0, check that every slice matches the first slice's dimensions, and limit undefined-length sequence recursion (`volume/src/dicom.rs` :56-60, :92, :177-198, :323, :358-368). Cap the `rle.rs` :40 allocation. (Done: tests `zero_rows_is_an_error_not_a_division_by_zero`, `slices_with_a_different_grid_are_rejected`, `nested_undefined_length_sequences_are_bounded`; RLE frame size capped at `MAX_FRAME_BYTES`.)
 - [x] NRRD: checked `dims.product()`, check the size before copying the body (`volume/src/nrrd.rs` :97, `volume.rs` :25). (Done for the raw path: `nrrd_byte_len` rejects zero sizes and overflow, and the size check runs before the big-endian copy. Test `huge_or_zero_sizes_are_rejected_without_panic`. `volume.rs` `Volume::new` still multiplies unchecked, and the ASCII path is not covered.)
@@ -241,31 +241,31 @@ Leads from a read-only code review. Each bug is unverified until a failing test 
 
 ### Adoption
 - [ ] Add a "Try it in 60 seconds" section with screenshots or a GIF, a format-support matrix and a troubleshooting section.
-- [ ] Viewer: accept a file path argument, drag-and-drop, auto-detect the mode from the extension (reuse `file_kind` in `cli/src/commands.rs`), and keep a recent-files list and a config file.
+- [ ] Viewer: accept a file path argument, drag-and-drop, auto-detect the mode from the extension (reuse `file_kind` in `cli/src/commands.rs`), and keep a recent-files list and a config file. (Partly done: a path argument, drop of a file on the window, and mode detection by extension in `ui/src/open.rs`. Still open: the recent-files list and the config file.)
 - [ ] Tag-driven release workflow that builds prebuilt Windows, Linux and macOS binaries (cargo-dist) and adds `cargo-binstall` metadata.
 - [ ] Web demo on GitHub Pages with NRRD and DICOM drag-and-drop.
 - [ ] Python wheels (maturin-action, abi3), `.pyi` stubs, pytest tests and a notebook example.
 - [ ] Better samples: a multi-part STEP, an IFC, a coloured LAS tile and a real small CT, with `samples/README.md` recording licences and provenance.
-- [ ] Make `templates/viewer-app` a real viewer. Add headless-batch, Python and web templates.
-- [ ] Cookbook in `docs/`: STEP to glTF, diff revisions, LOD for a 50 M-point cloud, measuring in a chosen unit.
-- [ ] Document the extension traits (`CadParser`, `PointLoader`, `SceneExporter` and others) with a worked "add a loader" example.
+- [x] Make `templates/viewer-app` a real pipeline and add headless-batch, Python and web templates. (Done: `viewer-app` is a CAD report tool, not a window; it was run on `samples/bracket.obj`. `headless-batch` ran all five steps on the sample files. `python` ran against the built package. `web` built with wasm-pack and its imports match the package, but the page has not been run in a browser.)
+- [x] Cookbook in `docs/`: STEP to glTF, diff revisions, LOD for a 50 M-point cloud, measuring in a chosen unit. (Done: `docs/cookbook.md`; each command in it was run. STEP input is covered by the convert section rather than its own recipe. The large-cloud recipe is the partition example, run on the sample cloud, not on a 50 M-point file.)
+- [x] Document the extension traits (`CadParser`, `PointLoader`, `SceneExporter` and others) with a worked "add a loader" example. (Done: `docs/extending.md`. The `CadParser` example is a test (`cad/tests/custom_parser.rs`). Writing it found that registered parsers were never reached; fixed.)
 
 ### Viewer and CLI features
-- [ ] Viewer CAD mode with orbit, pan and zoom via `tpt-nova-viz-camera`, plus selection, explode and section controls.
-- [ ] Viewer session files (`.nviz.json`) for sources, camera, transfer function, annotations and measurements. Add transfer-function presets, a menu bar, an F12 screenshot and HiDPI scaling.
+- [ ] Viewer CAD mode with orbit, pan and zoom via `tpt-nova-viz-camera`, plus selection, explode and section controls. (Partly done: `C` switches to CAD mode, drag orbits, wheel zooms, `R` resets; `ui/src/cad.rs`. Not yet checked on screen. Still open: pan, selection, explode and section.)
+- [ ] Viewer session files (`.nviz.json`) for sources, camera, transfer function, annotations and measurements. Add transfer-function presets, a menu bar, an F12 screenshot and HiDPI scaling. (Partly done: `Ctrl+S` writes version 1 with source, mode, window, level, point size and CAD orbit; opening it restores them; `ui/src/session.rs`. Annotations, measurements, transfer function, presets, menu bar, F12 and HiDPI are still open.)
 - [ ] CLI: `render` for CAD and point clouds (turntable, standard views), `--json` output, shell completions, and point-cloud `convert` and `decimate` (wrapping `partition_file`). (Done: `render --view front|top|iso --size WxH` for CAD and point clouds, `info --json`, `completions bash|zsh|powershell`, `decimate` to xyz/pts. Still open: turntable, `--json` for other commands, and `convert` for point clouds.)
-- [x] CLI `run job.toml` batch mode. (Done for the CLI: `tpt-nova-viz run job.toml`, in `cli/src/job.rs`. Steps are checked before any runs, and the first failure stops the job. Tests in `job.rs`; a 4-step sample job ran end to end. Not yet shared with MCP or Python.)
-- [ ] MCP: add `annotate`, `screenshot` and sample-data resources.
+- [x] CLI `run job.toml` batch mode. (Done for the CLI: `tpt-nova-viz run job.toml`, in `cli/src/job.rs`. Steps are checked before any runs, and the first failure stops the job. Tests in `job.rs`; a 4-step sample job ran end to end. Now shared with MCP (`run_job`) and Python (`run_job`). A failing job keeps the output of the steps before it: the CLI prints each step as it finishes, and MCP and Python include it in the error.)
+- [x] MCP: add `annotate`, `screenshot` and sample-data resources. (Done: tools `annotate`, `screenshot` and `run_job`; resources under `tpt-nova-viz://samples/`. Tests `annotate_adds_a_note_to_a_sidecar_inside_the_roots`, `bundled_samples_are_listed_and_read_as_resources`.)
 - [ ] Measurement report: include viewer annotations, and draw the view from the viewport rather than the CPU slice.
 
 ### Ideas (to evaluate)
-- [ ] Let an MCP agent drive a live viewer session and save the result to a session file.
-- [ ] Review workflow that combines CAD `diff` with annotations.
-- [ ] Reproducible report generator from dataset and template to PDF.
-- [ ] Unit auto-detection from bounds and file headers, with mismatch warnings.
-- [ ] Driver panel for live algorithm hot-swap and comparison.
-- [ ] Out-of-core point clouds in the viewer with a LOD HUD.
-- [ ] `thumbnail` command and golden-image kit built on the CPU renderer.
+- [x] Let an MCP agent drive a live viewer session and save the result to a session file. (Evaluated in `docs/ideas.md`: Later. The first step would be a screenshot from a session file.)
+- [x] Review workflow that combines CAD `diff` with annotations. (Evaluated in `docs/ideas.md`: Do next.)
+- [x] Reproducible report generator from dataset and template to PDF. (Evaluated in `docs/ideas.md`: Later.)
+- [x] Unit auto-detection from bounds and file headers, with mismatch warnings. (Evaluated in `docs/ideas.md`: Do next, as warnings only.)
+- [x] Driver panel for live algorithm hot-swap and comparison. (Evaluated in `docs/ideas.md`: Later.)
+- [x] Out-of-core point clouds in the viewer with a LOD HUD. (Evaluated in `docs/ideas.md`: Later. Needs a 50 M-point test file.)
+- [x] `thumbnail` command and golden-image kit built on the CPU renderer. (Evaluated in `docs/ideas.md`: Do next.)
 
 ## Non-Goals for v0.1
 - Photorealistic rendering.

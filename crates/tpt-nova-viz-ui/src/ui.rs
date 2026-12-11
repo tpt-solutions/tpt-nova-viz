@@ -26,6 +26,13 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("V", "Show the volume"),
     ("P", "Show the points"),
     ("S", "Show a slice of the volume, and measure on it"),
+    ("C", "Show the CAD model; drag to orbit, wheel to zoom"),
+    ("R", "Reset the CAD view"),
+    ("Ctrl+S", "Save a session file beside the source"),
+    (
+        "Drop a file",
+        "Open a volume, point cloud, CAD model or session",
+    ),
     ("Ctrl+Z", "Undo the last measurement"),
     ("Ctrl+Y or Ctrl+Shift+Z", "Redo a measurement"),
     ("? or F1", "Show or hide this list"),
@@ -54,6 +61,9 @@ pub fn sidebar(ui: &mut Ui, state: &mut ViewerState) {
     }
     if ui.choice("Slice", state.mode == ViewMode::Slice) {
         state.mode = ViewMode::Slice;
+    }
+    if ui.choice("CAD model", state.mode == ViewMode::Cad) {
+        state.mode = ViewMode::Cad;
     }
     ui.label("");
     match state.mode {
@@ -97,6 +107,10 @@ pub fn sidebar(ui: &mut Ui, state: &mut ViewerState) {
             if ui.button("Load point cloud") {
                 state.cloud_requested = true;
             }
+        }
+        ViewMode::Cad => {
+            ui.label("Drag to orbit, wheel to zoom, R resets");
+            ui.label("Open a CAD file or drop one on the window");
         }
         ViewMode::Slice => {
             ui.label("Axis");
@@ -191,6 +205,7 @@ pub fn status_bar(ui: &mut Ui, state: &ViewerState) {
                 state.pending_points
             )
         }
+        ViewMode::Cad => "CAD model | drag to orbit, wheel to zoom, R resets".to_owned(),
         ViewMode::Points => match state.cloud_stats {
             Some(stats) => format!(
                 "Points | {} of {} points drawn | {} LOD nodes",

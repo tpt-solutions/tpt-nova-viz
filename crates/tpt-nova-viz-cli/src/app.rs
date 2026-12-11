@@ -8,7 +8,6 @@ use crate::view;
 use std::path::{Path, PathBuf};
 use tpt_nova_viz_cad::CadUnits;
 
-
 pub const USAGE: &str = "\
 tpt-nova-viz: headless tools for point clouds, CAD models and volumes
 
@@ -37,7 +36,7 @@ Units: --units takes mm, cm, m, in or ft (default mm). Files carry no unit,
 so the value is what you say it is.
 Render: values are normalised to 0..1 over the volume's range before
 windowing, so --window and --level are fractions of that range.
-Point clouds: info only. Coordinates are as stored in the file.
+Point clouds: coordinates are as stored in the file.
 ";
 
 /// How a command failed: bad arguments (exit 2, usage is printed) or a failed run (exit 1).
@@ -65,9 +64,8 @@ impl std::fmt::Display for Failure {
 pub fn run_job(steps: &[job::Step], mut on_step: impl FnMut(String)) -> Result<(), Failure> {
     for step in steps {
         // Each step is an ordinary command line, so it cannot do more than the CLI can.
-        let out = run(&step.argv).map_err(|f| {
-            Failure::Run(format!("step {} failed: {f}", step.number))
-        })?;
+        let out = run(&step.argv)
+            .map_err(|f| Failure::Run(format!("step {} failed: {f}", step.number)))?;
         on_step(format!("step {}: {out}", step.number));
     }
     Ok(())
