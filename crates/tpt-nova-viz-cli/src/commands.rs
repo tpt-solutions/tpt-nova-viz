@@ -117,7 +117,7 @@ pub fn info(path: &Path) -> CmdResult {
         FileKind::Cad => {
             let model = load_cad(path).map_err(fail)?;
             let size = model.bounds.size();
-            Ok(format!(
+            let mut text = format!(
                 "CAD model: {}\nmeshes: {}\ntriangles: {}\nnodes: {}\nmaterials: {}\nunits (metadata): {:?}\nbounds min: {} (file units)\nbounds max: {} (file units)\nsize: {:.4} x {:.4} x {:.4} (file units)\n",
                 path.display(),
                 model.meshes.len(),
@@ -130,7 +130,11 @@ pub fn info(path: &Path) -> CmdResult {
                 size.x,
                 size.y,
                 size.z,
-            ))
+            );
+            for w in &model.metadata.warnings {
+                text.push_str(&format!("warning: {w}\n"));
+            }
+            Ok(text)
         }
         FileKind::Volume | FileKind::DicomFolder => {
             let volume = read_volume(path)?;
@@ -293,6 +297,7 @@ pub fn info_json(path: &Path) -> CmdResult {
                 "units": format!("{:?}", model.metadata.units),
                 "bounds_min": model.bounds.min.to_array(),
                 "bounds_max": model.bounds.max.to_array(),
+                "warnings": model.metadata.warnings,
             })
         }
         FileKind::Volume | FileKind::DicomFolder => {
