@@ -27,3 +27,6 @@ tpt-nova-viz-measure.workspace = true
 tpt-nova-viz-volume.workspace = true
 tpt-nova-viz-export.workspace = true
 serde_json.workspace = true
+toml.workspace = true
+tpt-nova-viz-camera.workspace = true
+tpt-nova-viz-soft.workspace = true

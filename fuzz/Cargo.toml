@@ -1,0 +1,82 @@
+[package]
+name = "tpt-nova-viz-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+tpt-nova-viz-cad = { path = "../crates/tpt-nova-viz-cad" }
+tpt-nova-viz-volume = { path = "../crates/tpt-nova-viz-volume" }
+tpt-nova-viz-pointcloud = { path = "../crates/tpt-nova-viz-pointcloud" }
+tpt-nova-viz-core = { path = "../crates/tpt-nova-viz-core" }
+
+# Standalone package: keep it out of the main workspace.
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "step"
+path = "fuzz_targets/step.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ifc"
+path = "fuzz_targets/ifc.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "gltf"
+path = "fuzz_targets/gltf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "obj"
+path = "fuzz_targets/obj.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "stl"
+path = "fuzz_targets/stl.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "dicom"
+path = "fuzz_targets/dicom.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "nrrd"
+path = "fuzz_targets/nrrd.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "las"
+path = "fuzz_targets/las.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pts"
+path = "fuzz_targets/pts.rs"
+test = false
+doc = false
+bench = false

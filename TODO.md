@@ -209,22 +209,22 @@ Leads from a read-only code review. Each bug is unverified until a failing test 
 
 ### Bugs: untrusted-input hardening
 - [x] glTF: add a depth and cycle guard to node traversal (`cad/src/gltf.rs` `visit`, around :111-132), and use a `roots` fallback that cannot loop. (Done: depth limit 256 and an instance cap of 1,000,000 in `visit`. A self-referencing node is now an error; test `self_referencing_node_is_an_error_not_a_stack_overflow`.)
-- [ ] glTF: checked arithmetic in `accessor_view` and `read_vec3`/`read_indices`, check `bufferView.byteLength`, and reject a NORMAL count that differs from POSITION (`gltf.rs` :143-151, :432-483).
+- [x] glTF: checked arithmetic in `accessor_view` and `read_vec3`/`read_indices`, check `bufferView.byteLength`, and reject a NORMAL count that differs from POSITION (`gltf.rs` :143-151, :432-483). (Done: tests `oversized_or_out_of_view_accessors_are_errors` and `well_formed_accessor_still_loads`.)
 - [x] glTF and OBJ: reject absolute and `..` external URIs (`gltf.rs` :260, `obj.rs` :63). (Done through a shared `join_relative` helper; test `external_references_stay_inside_the_model_folder`. Still open: a missing MTL is still skipped silently, so reporting it is a behaviour change left for later. Percent-decoding of URIs is also not done.)
 - [x] STEP and IFC: limit nesting depth in `list`/`param`/`complex_parts`, and use checked arithmetic for the `i - 1` reference index (`step.rs` :225-265, :480). (Done: nesting limit 128 through a `nested` helper; `checked_sub` in `build_mesh`. Tests `deeply_nested_parameters_are_an_error_not_a_stack_overflow` and `extreme_triangle_index_is_an_error_not_a_panic`. IFC shares this parser.)
-- [ ] DICOM: checked size arithmetic, reject `Rows`/`Columns` of 0, check that every slice matches the first slice's dimensions, and limit undefined-length sequence recursion (`volume/src/dicom.rs` :56-60, :92, :177-198, :323, :358-368). Cap the `rle.rs` :40 allocation.
+- [x] DICOM: checked size arithmetic, reject `Rows`/`Columns` of 0, check that every slice matches the first slice's dimensions, and limit undefined-length sequence recursion (`volume/src/dicom.rs` :56-60, :92, :177-198, :323, :358-368). Cap the `rle.rs` :40 allocation. (Done: tests `zero_rows_is_an_error_not_a_division_by_zero`, `slices_with_a_different_grid_are_rejected`, `nested_undefined_length_sequences_are_bounded`; RLE frame size capped at `MAX_FRAME_BYTES`.)
 - [x] NRRD: checked `dims.product()`, check the size before copying the body (`volume/src/nrrd.rs` :97, `volume.rs` :25). (Done for the raw path: `nrrd_byte_len` rejects zero sizes and overflow, and the size check runs before the big-endian copy. Test `huge_or_zero_sizes_are_rejected_without_panic`. `volume.rs` `Volume::new` still multiplies unchecked, and the ASCII path is not covered.)
-- [ ] LAS: bounds-check `parse_las_header` for a 255-byte read, bound allocations by the file's real length, and reject NaN or infinite scale and offset (`pointcloud/src/loader.rs` :187-195, :278-306).
+- [x] LAS: bounds-check `parse_las_header` for a 255-byte read, bound allocations by the file's real length, and reject NaN or infinite scale and offset (`pointcloud/src/loader.rs` :187-195, :278-306). (Done: tests `las_header_refuses_a_buffer_shorter_than_its_header` and `las_header_rejects_non_finite_or_zero_scale`; VLR and batch sizes capped.)
 - [x] STL: use checked arithmetic for `84 + 50*n` so it does not overflow on wasm32 (`cad/src/stl.rs` :21-37). (Done: the length check is computed in `u64`. Test `huge_facet_count_with_short_body_is_not_binary`. The 64-bit test cannot show the wasm32 overflow itself.)
 - [ ] Viewer: clamp the canvas width and height to at least 1 without writing past a row, and guard the `clamp(min, max)` and `img.width - 1` underflow (`ui/src/app.rs` :285-302, :413-440).
-- [ ] MCP: restrict paths to an allowlisted root, catch panics per tool call, and cap the line length read from stdin (`cli/src/mcp.rs`).
-- [ ] GPU: replace `wait_for_fences(u64::MAX)` with a timeout (`gpu/src/lib.rs` :674), confirm host-coherent memory or flush after writes (:735-740), and enable portability enumeration for macOS (:113-117).
-- [ ] Atomic chunk writes: write to a temp file and rename (`pointcloud/src/chunk_store.rs` :84).
-- [ ] ASCII loader: report or skip a malformed line instead of aborting, cap line length, and filter NaN and inf in `load_file` (`pointcloud/src/loader.rs` :360-390).
-- [ ] E57: add a size cap or streaming path (`pointcloud/src/e57_reader.rs` :16-40).
+- [x] MCP: restrict paths to an allowlisted root, catch panics per tool call, and cap the line length read from stdin (`cli/src/mcp.rs`). (Done: `--root` folders, default cwd, symlink-aware `confine`; `catch_unwind` around each call; 4 MiB request cap. Tests `paths_must_stay_inside_the_roots` and `an_oversized_request_gets_an_error_and_the_server_keeps_going`.)
+- [x] GPU: replace `wait_for_fences(u64::MAX)` with a timeout (`gpu/src/lib.rs` :674), confirm host-coherent memory or flush after writes (:735-740), and enable portability enumeration for macOS (:113-117). (Done in code: 30 s timeout, leaked objects on timeout rather than destroying in-use ones, MoltenVK portability flags on macOS. Not run on a real GPU or on macOS.)
+- [x] Atomic chunk writes: write to a temp file and rename (`pointcloud/src/chunk_store.rs` :84).
+- [x] ASCII loader: report or skip a malformed line instead of aborting, cap line length, and filter NaN and inf in `load_file` (`pointcloud/src/loader.rs` :360-390). (Done: errors carry "line N:", 64 KiB line cap, non-finite points dropped. Test `ascii_malformed_line_reports_its_number_and_nan_points_are_dropped`.)
+- [x] E57: add a size cap or streaming path (`pointcloud/src/e57_reader.rs` :16-40). (Done: `MAX_E57_POINTS` = 2^27 enforced in the read loop. Not streaming.)
 
 ### Tests and fuzzing
-- [ ] Add `cargo-fuzz` targets for STEP, IFC, glTF, OBJ, STL, DICOM, NRRD, LAS and PTS, each with a seed corpus from the existing fixtures.
+- [ ] Add `cargo-fuzz` targets for STEP, IFC, glTF, OBJ, STL, DICOM, NRRD, LAS and PTS, each with a seed corpus from the existing fixtures. (Partly done: `fuzz/` has 9 targets with seeds; IFC has no seed files yet. Deterministic mutation smoke tests run on every OS. Still open: the targets have not run under libFuzzer, since Windows MSVC cannot link them, and no Linux CI job runs them.)
 - [ ] Regression test for each hardening fix above, using a crafted malformed input.
 - [ ] Add tests for `tpt-nova-viz-python`, `-cli`, `-gui` and `-window`.
 - [ ] Test STEP and IFC with real vendor files, and DICOM with a full CT series.
@@ -253,8 +253,8 @@ Leads from a read-only code review. Each bug is unverified until a failing test 
 ### Viewer and CLI features
 - [ ] Viewer CAD mode with orbit, pan and zoom via `tpt-nova-viz-camera`, plus selection, explode and section controls.
 - [ ] Viewer session files (`.nviz.json`) for sources, camera, transfer function, annotations and measurements. Add transfer-function presets, a menu bar, an F12 screenshot and HiDPI scaling.
-- [ ] CLI: `render` for CAD and point clouds (turntable, standard views), `--json` output, shell completions, and point-cloud `convert` and `decimate` (wrapping `partition_file`).
-- [ ] CLI `run job.toml` batch mode, shared by the CLI, MCP and Python.
+- [ ] CLI: `render` for CAD and point clouds (turntable, standard views), `--json` output, shell completions, and point-cloud `convert` and `decimate` (wrapping `partition_file`). (Done: `render --view front|top|iso --size WxH` for CAD and point clouds, `info --json`, `completions bash|zsh|powershell`, `decimate` to xyz/pts. Still open: turntable, `--json` for other commands, and `convert` for point clouds.)
+- [x] CLI `run job.toml` batch mode. (Done for the CLI: `tpt-nova-viz run job.toml`, in `cli/src/job.rs`. Steps are checked before any runs, and the first failure stops the job. Tests in `job.rs`; a 4-step sample job ran end to end. Not yet shared with MCP or Python.)
 - [ ] MCP: add `annotate`, `screenshot` and sample-data resources.
 - [ ] Measurement report: include viewer annotations, and draw the view from the viewport rather than the CPU slice.
 

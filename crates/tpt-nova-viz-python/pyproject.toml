@@ -6,14 +6,22 @@ build-backend = "maturin"
 name = "tpt-nova-viz"
 version = "0.1.0"
 description = "Point cloud, CAD, measurement and volume tools for tpt-nova-viz, from Python"
+readme = "README.md"
 license = { text = "MIT OR Apache-2.0" }
 requires-python = ">=3.9"
+keywords = ["cad", "point-cloud", "dicom", "measurement", "pyo3"]
 classifiers = [
     "Programming Language :: Rust",
     "Programming Language :: Python :: Implementation :: CPython",
+    "Typing :: Typed",
 ]
+
+[project.urls]
+Repository = "https://github.com/tpt-solutions/tpt-nova-viz"
+Issues = "https://github.com/tpt-solutions/tpt-nova-viz/issues"
 
 [tool.maturin]
 python-source = "python"
 module-name = "tpt_nova_viz.tpt_nova_viz_native"
-features = ["pyo3/extension-module"]
+# abi3-py39: one wheel per platform serves every CPython from 3.9 on.
+features = ["pyo3/extension-module", "pyo3/abi3-py39"]

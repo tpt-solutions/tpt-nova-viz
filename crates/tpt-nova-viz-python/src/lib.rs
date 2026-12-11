@@ -177,3 +177,21 @@ fn tpt_nova_viz_native(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(render_slice_file, m)?)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distance_is_euclidean() {
+        assert!((measure_distance((0.0, 0.0, 0.0), (3.0, 4.0, 0.0)) - 5.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn unit_and_axis_names_are_checked() {
+        assert!(units("mm").is_ok());
+        assert!(units("parsec").is_err());
+        assert!(axis("axial").is_ok());
+        assert!(axis("diagonal").is_err());
+    }
+}

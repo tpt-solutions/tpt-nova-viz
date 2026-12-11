@@ -2,6 +2,8 @@
 //! The operations behind both the command line and the MCP tools. Each returns the text to show
 //! on success, or a message on failure. Lengths are in the units the caller names; the files
 //! themselves carry no unit, so the caller says what they are in.
+use crate::view::{self, ViewName};
+use serde_json::json;
 use std::path::Path;
 use tpt_nova_viz_cad::{load_cad, CadUnits};
 use tpt_nova_viz_core::{Aabb, DVec3};
@@ -260,6 +262,108 @@ pub fn diff(old: &Path, new: &Path) -> CmdResult {
     .to_string())
 }
 
+/// `info` as a JSON object, for scripts. The keys follow the text output.
+pub fn info_json(path: &Path) -> CmdResult {
+    let shown = path.display().to_string();
+    let value = match file_kind(path)? {
+        FileKind::PointCloud => {
+            let points = load_file(path).map_err(fail)?;
+            let b = bounds_of(&points);
+            let mut v = json!({
+                "kind": "point_cloud",
+                "path": shown,
+                "points": points.len(),
+                "coordinates": "as stored in the file (no unit field)",
+            });
+            if !points.is_empty() {
+                v["bounds_min"] = json!(b.min.to_array());
+                v["bounds_max"] = json!(b.max.to_array());
+            }
+            v
+        }
+        FileKind::Cad => {
+            let model = load_cad(path).map_err(fail)?;
+            json!({
+                "kind": "cad",
+                "path": shown,
+                "meshes": model.meshes.len(),
+                "triangles": model.triangle_count(),
+                "nodes": model.nodes.len(),
+                "materials": model.materials.len(),
+                "units": format!("{:?}", model.metadata.units),
+                "bounds_min": model.bounds.min.to_array(),
+                "bounds_max": model.bounds.max.to_array(),
+            })
+        }
+        FileKind::Volume | FileKind::DicomFolder => {
+            let volume = read_volume(path)?;
+            let (lo, hi) = volume.min_max();
+            json!({
+                "kind": "volume",
+                "path": shown,
+                "voxels": volume.dims,
+                "spacing_m": volume.spacing.to_array(),
+                "value_range": [lo, hi],
+            })
+        }
+    };
+    serde_json::to_string_pretty(&value).map_err(fail)
+}
+
+/// Writes every `every`-th point of a point cloud to an XYZ or PTS text file. Each line is
+/// `x y z intensity r g b`; a PTS file starts with its point count.
+pub fn decimate(input: &Path, output: &Path, every: usize) -> CmdResult {
+    if every == 0 {
+        return Err("--every must be at least 1".into());
+    }
+    let ext = output
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext != "xyz" && ext != "pts" {
+        return Err(format!("cannot write .{ext}; use xyz or pts"));
+    }
+    let points = load_file(input).map_err(fail)?;
+    let kept: Vec<&Point> = points.iter().step_by(every).collect();
+    let mut text = String::new();
+    if ext == "pts" {
+        text.push_str(&format!("{}\n", kept.len()));
+    }
+    for p in &kept {
+        text.push_str(&format!(
+            "{} {} {} {} {} {} {}\n",
+            p.position.x, p.position.y, p.position.z, p.intensity, p.rgb[0], p.rgb[1], p.rgb[2]
+        ));
+    }
+    std::fs::write(output, text).map_err(fail)?;
+    Ok(format!(
+        "wrote {} of {} points to {}",
+        kept.len(),
+        points.len(),
+        output.display()
+    ))
+}
+
+/// A completion script for `shell` (`bash`, `zsh` or `powershell`) that completes the command
+/// names. Source it from your shell profile.
+pub fn completion_script(shell: &str) -> CmdResult {
+    const COMMANDS: &str = "info measure convert diff render decimate run completions mcp help";
+    match shell {
+        "bash" => Ok(format!(
+            "_tpt_nova_viz() {{\n  if [ \"$COMP_CWORD\" -eq 1 ]; then\n    COMPREPLY=( $(compgen -W \"{COMMANDS}\" -- \"${{COMP_WORDS[COMP_CWORD]}}\") )\n  fi\n}}\ncomplete -F _tpt_nova_viz tpt-nova-viz\n"
+        )),
+        "zsh" => Ok(format!(
+            "#compdef tpt-nova-viz\n_arguments '1:command:({COMMANDS})'\n"
+        )),
+        "powershell" => Ok(format!(
+            "Register-ArgumentCompleter -Native -CommandName tpt-nova-viz -ScriptBlock {{\n    param($wordToComplete, $commandAst, $cursorPosition)\n    '{}'.Split(' ') |\n        Where-Object {{ $_ -like \"$wordToComplete*\" }} |\n        ForEach-Object {{ [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }}\n}}\n",
+            COMMANDS
+        )),
+        other => Err(format!("unknown shell {other:?}; use bash, zsh or powershell")),
+    }
+}
+
 /// Parses an axis name.
 pub fn parse_axis(s: &str) -> Result<Axis, String> {
     match s.to_ascii_lowercase().as_str() {
@@ -281,6 +385,11 @@ pub struct RenderOptions {
     /// Window width and centre over the normalised values, `0..=1`.
     pub window: f32,
     pub level: f32,
+    /// Viewpoint for CAD models and point clouds. Volumes ignore it.
+    pub view: ViewName,
+    /// Image size for CAD models and point clouds, in pixels.
+    pub width: u32,
+    pub height: u32,
 }
 
 impl Default for RenderOptions {
@@ -290,13 +399,28 @@ impl Default for RenderOptions {
             index: None,
             window: 1.0,
             level: 0.5,
+            view: ViewName::default(),
+            width: 800,
+            height: 600,
         }
     }
 }
 
-/// Writes one slice of a volume as PNG or JPEG. The values are normalised to `0..=1` first, so
-/// the window and level are fractions of the volume's value range.
+/// Writes an image of the file: a CAD model or point cloud from the chosen view, or one slice of
+/// a volume. For volumes the values are normalised to `0..=1` first, so the window and level are
+/// fractions of the volume's value range.
 pub fn render(path: &Path, output: &Path, opts: &RenderOptions) -> CmdResult {
+    match file_kind(path)? {
+        FileKind::Cad => {
+            view::render_cad(path, output, opts.view, opts.width, opts.height).map_err(fail)?;
+            return Ok(format!("wrote {}", output.display()));
+        }
+        FileKind::PointCloud => {
+            view::render_points(path, output, opts.view, opts.width, opts.height).map_err(fail)?;
+            return Ok(format!("wrote {}", output.display()));
+        }
+        FileKind::Volume | FileKind::DicomFolder => {}
+    }
     let raw = read_volume(path)?;
     let (lo, hi) = raw.min_max();
     let span = if hi > lo { hi - lo } else { 1.0 };
