@@ -33,3 +33,6 @@ Thumbs.db
 !samples/*.nrrd
 !samples/dicom/*.dcm
 web/pkg/
+
+__pycache__/
+*.pyc
