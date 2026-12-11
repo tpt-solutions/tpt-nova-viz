@@ -38,7 +38,16 @@ Same terrain and orbit as above, now on the CPU path that the viewer uses. `poin
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 10 M | 3.0 s (3.3 M pts/s) | 5.1 s | 290 ms | 3.4 | 320 ms | 0.4 / 4.0 / 63 / 221 ms | 2.54 M | 8.0 M (budget) |
 
-The render stage dominates. It is the CPU rasteriser drawing 2.5 M discs, so the budget is the knob that trades detail for frame time. The 50 M row is not re-measured yet.
+The render stage dominates. It is the CPU rasteriser drawing 2.5 M discs, so the budget is the knob that trades detail for frame time. The 50 M row was measured on the reference machine with `TPT_SCALE_POINTS=50000000 cargo bench -p tpt-nova-viz-pointcloud --features render --bench scale`, one run, 115 frames at 1280x720:
+
+| Stage | Result |
+|---|---|
+| Generate / partition / build octrees | 18.1 s / 22.6 s (2.2 M points/s) / 45.1 s |
+| Frame median (p95) | 298 ms (321 ms), 3.4 FPS |
+| Per frame: LOD / stream / scene / render | 0.8 / 8.1 / 58.8 / 230.6 ms |
+| Drawn points (median) / peak resident | 2.65 M / 8.0 M (budget 8.0 M) |
+
+The CPU path is about 3.4 FPS at 50 M points, against the 30 FPS success criterion. The render stage is 77% of the frame.
 
 Changes that the run exposed and that are in this snapshot: vertex uploads over the device's 256 MiB buffer limit used to panic, and are now split. Sprites are instanced, which cut the immediate GPU time from about 1.5 s to 0.2 s at 10 M points. Points are written in position-hash order at build time, so loads do not sort, and each node draws a screen-sized share of its points, so 10 M points drew 2.5 M instead of 10 M.
 
