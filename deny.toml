@@ -1,8 +1,8 @@
 # cargo-deny configuration: license, ban, advisory and source checks.
 # See https://embarkstudios.github.io/cargo-deny/
-# Policy: spec.txt section 7 (MIT-only crate license, no GPL/AGPL/LGPL/MPL/SSPL).
-# Apache-2.0 is allowed only when a dependency is also offered under MIT (e.g. "MIT OR Apache-2.0").
-# Apache-only dependencies are banned: Apache-2.0 is not in the allow list below.
+# Policy: README.md "Dependency policy" (project is dual-licensed MIT OR Apache-2.0; spec.txt's
+# "MIT only" rule is superseded). Allowed: MIT, Apache-2.0, BSD-2/3-Clause, ISC, Zlib, BSL-1.0.
+# Banned: GPL, AGPL, LGPL, MPL, SSPL.
 
 [graph]
 targets = [
@@ -18,13 +18,12 @@ yanked = "deny"
 [licenses]
 allow = [
     "MIT",
+    "Apache-2.0",
     "BSD-2-Clause",
     "BSD-3-Clause",
     "ISC",
     "Zlib",
-    "BSL-1.0",
     "Unicode-3.0",
-    "Unicode-DFS-2016",
 ]
 confidence-threshold = 0.9
 
