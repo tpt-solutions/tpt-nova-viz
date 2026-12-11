@@ -688,3 +688,39 @@ mod tests {
         assert!(matches!(load_dicom_dir(&dir), Err(VizError::Io(_))));
     }
 }
+
+#[cfg(test)]
+mod real_ct_tests {
+    use super::*;
+
+    /// `CT_small.dcm` from pydicom's test files (MIT). One 128 x 128 signed 16-bit slice, explicit
+    /// VR little endian, rescale slope 1 and intercept -1024. Its pixel values were read back with
+    /// a separate stdlib-only reader, which is how the expected values below were taken.
+    const CT_SMALL: &[u8] = include_bytes!("../tests/fixtures/CT_small.dcm");
+
+    #[test]
+    fn real_ct_slice_loads_with_its_dimensions_and_rescale() {
+        let (vol, info) = load_dicom_slices(&[CT_SMALL.to_vec()]).unwrap();
+        assert_eq!(info.transfer_syntax, "1.2.840.10008.1.2.1");
+        assert_eq!((info.rows, info.columns, info.frames), (128, 128, 1));
+        assert_eq!(info.bits_allocated, 16);
+        assert!(info.signed);
+        assert_eq!(info.rescale_slope, 1.0);
+        assert_eq!(info.rescale_intercept, -1024.0);
+        assert_eq!(vol.dims, [128, 128, 1]);
+        assert_eq!(vol.data.len(), 128 * 128);
+    }
+
+    #[test]
+    fn real_ct_pixels_match_the_independent_reader() {
+        let (vol, _) = load_dicom_slices(&[CT_SMALL.to_vec()]).unwrap();
+        // Raw stored values, from the first pixels and the centre pixel of the file's pixel data.
+        // The loader keeps the rescaled value, so each expected value is raw - 1024.
+        let raw_first8 = [175i32, 180, 166, 143, 139, 152, 167, 187];
+        let raw_centre = 1928i32;
+        for (i, raw) in raw_first8.iter().enumerate() {
+            assert_eq!(vol.data[i], (*raw - 1024) as f32, "pixel {i}");
+        }
+        assert_eq!(vol.data[64 * 128 + 64], (raw_centre - 1024) as f32);
+    }
+}
