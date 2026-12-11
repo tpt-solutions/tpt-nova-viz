@@ -20,6 +20,43 @@ pub enum ViewName {
     Iso,
 }
 
+/// Largest side, in pixels, that `--size` and the MCP tools accept.
+pub const MAX_SIDE: u32 = 4096;
+/// Largest image, in pixels, so a request cannot ask for a huge framebuffer.
+pub const MAX_PIXELS: u64 = 16 << 20;
+
+/// Parses `WxH`, such as `800x600`. Each side is 1 to `MAX_SIDE`, and the area is at most
+/// `MAX_PIXELS`.
+pub fn parse_size(s: &str) -> Result<(u32, u32), String> {
+    let (w, h) = s
+        .split_once(['x', 'X'])
+        .ok_or_else(|| format!("bad size {s:?}; use WxH, such as 800x600"))?;
+    let w: u32 = w.parse().map_err(|_| format!("bad width in {s:?}"))?;
+    let h: u32 = h.parse().map_err(|_| format!("bad height in {s:?}"))?;
+    if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE {
+        return Err(format!("size {s:?} must have sides from 1 to {MAX_SIDE}"));
+    }
+    if w as u64 * h as u64 > MAX_PIXELS {
+        return Err(format!("size {s:?} has more than {MAX_PIXELS} pixels"));
+    }
+    Ok((w, h))
+}
+
+#[cfg(test)]
+mod size_tests {
+    use super::parse_size;
+
+    #[test]
+    fn sizes_are_bounded() {
+        assert_eq!(parse_size("800x600").unwrap(), (800, 600));
+        assert_eq!(parse_size("4096X4096").unwrap(), (4096, 4096));
+        assert!(parse_size("0x600").is_err());
+        assert!(parse_size("8000x600").is_err());
+        assert!(parse_size("800").is_err());
+        assert!(parse_size("axb").is_err());
+    }
+}
+
 /// Parses `front`, `top` or `iso`.
 pub fn parse_view(s: &str) -> Result<ViewName, String> {
     match s {
