@@ -25,9 +25,10 @@ jobs:
       - name: Install Linux system libraries
         run: sudo apt-get update && sudo apt-get install -y pkg-config libxkbcommon-dev
       - uses: dtolnay/rust-toolchain@nightly
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-fuzz
+      # Built from source: taiki-e/install-action downloads a cargo-binstall release from GitHub,
+      # which returned HTTP 403 on the runner and failed the job before any fuzzing ran.
+      - name: Install cargo-fuzz
+        run: cargo install cargo-fuzz --locked
       - name: Fuzz ${{ matrix.target }} for five minutes
         working-directory: fuzz
         # cargo-fuzz builds for musl by default, and the runner has no musl target installed.
