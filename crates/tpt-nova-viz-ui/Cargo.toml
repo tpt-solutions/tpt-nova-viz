@@ -32,7 +32,7 @@ serde_json.workspace = true
 tpt-nova-viz-gui = { path = "../tpt-nova-viz-gui" }
 tpt-nova-viz-window = { path = "../tpt-nova-viz-window" }
 # Pinned to the same commit as tpt-nova-viz-window (see deny.toml allow-git).
-tpt-window = { git = "https://github.com/tpt-solutions/tpt-window", rev = "078e949211d359215349020d6290298e2d3b85bc" }
+tpt-window = { git = "https://github.com/tpt-solutions/tpt-window", rev = "6339ebbe68c72fb825798555a34c7f89b28c447e" }
 
 [[bin]]
 name = "tpt-nova-viz-viewer"
