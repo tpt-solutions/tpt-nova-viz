@@ -225,9 +225,9 @@ Leads from a read-only code review. Each bug is unverified until a failing test 
 - [x] E57: add a size cap or streaming path (`pointcloud/src/e57_reader.rs` :16-40). (Done: `MAX_E57_POINTS` = 2^27 enforced in the read loop. Not streaming.)
 
 ### Tests and fuzzing
-- [ ] Add `cargo-fuzz` targets for STEP, IFC, glTF, OBJ, STL, DICOM, NRRD, LAS and PTS, each with a seed corpus from the existing fixtures. (Partly done: `fuzz/` has 9 targets with seeds; IFC has no seed files yet. Deterministic mutation smoke tests run on every OS. Still open: the targets have not run under libFuzzer, since Windows MSVC cannot link them, and a weekly Linux job (`fuzz.yml`) now runs them, with its first run still to come. The IFC corpus has a seed now.)
+- [x] Add `cargo-fuzz` targets for STEP, IFC, glTF, OBJ, STL, DICOM, NRRD, LAS and PTS, each with a seed corpus from the existing fixtures. (Done: `fuzz/` has 9 targets with seeds, and IFC has a seed corpus. Deterministic mutation smoke tests run on every OS. The targets run under libFuzzer in the weekly Linux `fuzz.yml` job: the 2026-12-14 run on `master` was green, five minutes per target. Windows MSVC cannot link libFuzzer, so the Linux job is the only libFuzzer run.)
 - [ ] Regression test for each hardening fix above, using a crafted malformed input.
-- [ ] Add tests for `tpt-nova-viz-python`, `-cli`, `-gui` and `-window`.
+- [ ] Add tests for `tpt-nova-viz-python`, `-cli`, `-gui` and `-window`. (Status 2026-12-14: `-python` has 13 Python API tests, all passing against a fresh release build of the extension (`test_api.py`). `-cli` has 25 unit tests, passing, including the new turntable and XYZ/PTS writer tests. `-gui` has 9 unit tests, passing. `-window` has no tests: `present` needs a real `tpt-window` surface, so it needs a manual run on this machine's desktop, and that is not done. Note: this machine builds only with a local `tpt-window` override, because the upstream checkout has unrendered `templates/` manifests that break cargo's workspace load.)
 - [ ] Test STEP and IFC with real vendor files, and DICOM with a full CT series.
 - [ ] Run the never-run CI jobs on GitHub (bench-gate, semver, release-plz, nextest) and fix what fails.
 - [ ] Run `cargo-deny` across all targets, not only ubuntu, and add a wasm-pack build smoke test to CI.
