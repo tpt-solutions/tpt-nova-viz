@@ -16,8 +16,8 @@
 <h1>tpt-nova-viz: browser slice viewer</h1>
 <p>
   Drop an NRRD file, or the DICOM slices of one series, anywhere on this page, or use the
-  synthetic phantom. Slices are drawn on the CPU and shown on a canvas. This page does not use
-  WebGPU and does not do volume rendering. The files are read in the browser and never uploaded.
+  synthetic phantom. Slices are drawn on the CPU and shown on a canvas. The 3D view uses
+  WebGPU where the browser has it. The files are read in the browser and never uploaded.
 </p>
 <div id="layout">
   <div id="controls">
@@ -50,11 +50,19 @@
     </label>
   </div>
   <canvas id="view"></canvas>
+  <div id="gpu-panel">
+    <label><button id="gpu-show">Show 3D (WebGPU)</button></label>
+    <label>Turn <span id="yaw-value"></span>
+      <input type="range" id="yaw" min="0" max="6.2832" step="0.01" value="0.6">
+    </label>
+    <p id="gpu-status"></p>
+    <canvas id="gpu-view" width="512" height="512" hidden></canvas>
+  </div>
 </div>
 <div id="status">Loading...</div>
 
 <script type="module">
-  import init, { WebVolume } from "./pkg/tpt_nova_viz_web.js";
+  import init, { WebVolume, GpuVolumeView } from "./pkg/tpt_nova_viz_web.js";
 
   const el = (id) => document.getElementById(id);
   const canvas = el("view");
@@ -62,6 +70,10 @@
   const status = (text) => { el("status").textContent = text; };
   let volume = null;
   let sourceName = "phantom";
+  // The WebGPU view holds the volume that was uploaded. It is dropped when the volume changes.
+  const gpuCanvas = el("gpu-view");
+  let gpuView = null;
+  let gpuBusy = false;
 
   function refreshRange() {
     const axis = Number(el("axis").value);
@@ -87,9 +99,52 @@
     status(`${sourceName}: slice ${w} x ${h} pixels`);
   }
 
+  function dropGpuView() {
+    gpuView = null;
+    gpuCanvas.hidden = true;
+    el("gpu-status").textContent = "";
+  }
+
+  // Draws the 3D view with WebGPU, creating the GPU view on first use for the current volume.
+  async function showGpu() {
+    if (!volume) return;
+    gpuCanvas.hidden = false;
+    if (!navigator.gpu) {
+      el("gpu-status").textContent = "This browser has no WebGPU, so the 3D view is not available.";
+      return;
+    }
+    if (!gpuView) {
+      if (gpuBusy) return;
+      gpuBusy = true;
+      el("gpu-status").textContent = "Starting WebGPU ...";
+      try {
+        gpuView = await GpuVolumeView.create(gpuCanvas, volume);
+      } catch (err) {
+        el("gpu-status").textContent = `WebGPU failed: ${err}`;
+        return;
+      } finally {
+        gpuBusy = false;
+      }
+    }
+    drawGpu();
+  }
+
+  function drawGpu() {
+    if (!gpuView) return;
+    const yaw = Number(el("yaw").value);
+    el("yaw-value").textContent = `${(yaw * 180 / Math.PI).toFixed(0)} deg`;
+    try {
+      gpuView.render(Number(el("window").value), Number(el("level").value), yaw, 0.4);
+      el("gpu-status").textContent = `${sourceName}: maximum intensity view, WebGPU`;
+    } catch (err) {
+      el("gpu-status").textContent = `WebGPU draw failed: ${err}`;
+    }
+  }
+
   function rebuild() {
     const side = Number(el("side").value);
     volume = WebVolume.phantom(side);
+    dropGpuView();
     sourceName = `phantom of ${side} voxels`;
     refreshRange();
     draw();
@@ -120,6 +175,7 @@
       } else {
         volume = WebVolume.fromDicom(buffers.map((b) => new Uint8Array(b)));
       }
+      dropGpuView();
       sourceName = list.length === 1 ? list[0].name : `${list.length} DICOM files`;
       refreshRange();
       draw();
@@ -135,6 +191,11 @@
       el(id).addEventListener("input", () => { if (id === "axis") refreshRange(); draw(); });
     }
     el("rebuild").addEventListener("click", rebuild);
+    el("gpu-show").addEventListener("click", showGpu);
+    el("yaw").addEventListener("input", drawGpu);
+    for (const id of ["window", "level"]) {
+      el(id).addEventListener("input", drawGpu);
+    }
     el("open").addEventListener("change", (e) => openFiles(e.target.files));
     el("sample-nrrd").addEventListener("click", () => loadSample("samples/ball.nrrd"));
     el("sample-ct").addEventListener("click", () => loadSample("samples/CT_small.dcm"));

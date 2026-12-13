@@ -1415,6 +1415,8 @@ dependencies = [
  "tpt-nova-viz-core",
  "tpt-nova-viz-volume",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
 ]
 
 [[package]]

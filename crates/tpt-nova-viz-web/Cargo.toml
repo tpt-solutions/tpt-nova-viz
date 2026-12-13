@@ -20,3 +20,38 @@ tpt-nova-viz-core.workspace = true
 tpt-nova-viz-volume.workspace = true
 wasm-bindgen = "0.2.130"
 js-sys = "0.3"
+# WebGPU bindings (wasm32 only). MIT OR Apache-2.0. The bindings need `--cfg web_sys_unstable_apis`,
+# set for the wasm target in .cargo/config.toml. `wgpu` is not used: see the note in src/gpu.rs.
+wasm-bindgen-futures = "0.4"
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+web-sys = { version = "0.3.107", features = [
+    "Window",
+    "Navigator",
+    "HtmlCanvasElement",
+    "Gpu",
+    "GpuAdapter",
+    "GpuDevice",
+    "GpuQueue",
+    "GpuCanvasContext",
+    "GpuCanvasConfiguration",
+    "GpuTexture",
+    "GpuTextureDescriptor",
+    "GpuTextureView",
+    "GpuBuffer",
+    "GpuBufferDescriptor",
+    "GpuShaderModule",
+    "GpuShaderModuleDescriptor",
+    "GpuRenderPipeline",
+    "GpuRenderPipelineDescriptor",
+    "GpuBindGroup",
+    "GpuBindGroupDescriptor",
+    "GpuBindGroupLayout",
+    "GpuCommandEncoder",
+    "GpuRenderPassEncoder",
+    "GpuRenderPassDescriptor",
+    "GpuTexelCopyTextureInfo",
+    "GpuTexelCopyBufferLayout",
+    "GpuTextureFormat",
+    "GpuCommandBuffer",
+] }

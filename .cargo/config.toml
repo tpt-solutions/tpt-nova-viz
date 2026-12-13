@@ -6,3 +6,8 @@
 # covers macOS, which is the target that failed in CI.
 [target.'cfg(target_os = "macos")']
 rustflags = ["-C", "link-arg=-undefined", "-C", "link-arg=dynamic_lookup"]
+
+# web-sys only exposes the WebGPU bindings (`Gpu*`) behind this cfg. Used by the browser volume
+# view in tpt-nova-viz-web, on the wasm target only.
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg", "web_sys_unstable_apis"]

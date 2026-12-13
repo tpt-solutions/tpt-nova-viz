@@ -9,6 +9,11 @@ use tpt_nova_viz_core::{DVec3, VizError};
 use tpt_nova_viz_volume::{load_dicom_slices, load_nrrd, Volume};
 use wasm_bindgen::prelude::*;
 
+#[cfg(target_arch = "wasm32")]
+mod gpu;
+#[cfg(target_arch = "wasm32")]
+pub use gpu::GpuVolumeView;
+
 fn to_js(e: VizError) -> JsValue {
     JsValue::from_str(&e.to_string())
 }
@@ -44,9 +49,9 @@ fn window_level(value: f32, window: f32, level: f32) -> f32 {
 /// A volume held in memory, x fastest, then y, then z.
 #[wasm_bindgen]
 pub struct WebVolume {
-    dims: [usize; 3],
+    pub(crate) dims: [usize; 3],
     spacing: DVec3,
-    data: Vec<f32>,
+    pub(crate) data: Vec<f32>,
 }
 
 impl WebVolume {
