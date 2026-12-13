@@ -3,6 +3,38 @@
 use crate::{TransferControlPoint, TransferFunction};
 use tpt_nova_viz_core::Color;
 
+impl TransferFunction {
+    /// A named starting point for the transfer function, or `None` for an unknown name. `grey` is
+    /// the default; `bone` shows the dense values; `heat` runs from dark red to white.
+    pub fn preset(name: &str) -> Option<Self> {
+        let point = |value: f32, r: f32, g: f32, b: f32| TransferControlPoint {
+            value,
+            color: Color::rgb(r, g, b),
+        };
+        match name {
+            "grey" => Some(Self::default()),
+            "bone" => Some(Self {
+                control_points: vec![
+                    point(0.0, 0.0, 0.0, 0.0),
+                    point(0.5, 0.8, 0.6, 0.45),
+                    point(1.0, 1.0, 0.98, 0.92),
+                ],
+                opacity_curve: Curve::new(vec![(0.0, 0.0), (0.4, 0.0), (0.7, 0.6), (1.0, 1.0)]),
+            }),
+            "heat" => Some(Self {
+                control_points: vec![
+                    point(0.0, 0.0, 0.0, 0.0),
+                    point(0.35, 0.7, 0.05, 0.0),
+                    point(0.7, 1.0, 0.8, 0.1),
+                    point(1.0, 1.0, 1.0, 1.0),
+                ],
+                opacity_curve: Curve::linear(0.0, 1.0, 0.0, 1.0),
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// Piecewise-linear curve over x. Points are kept sorted by x; evaluation clamps at the ends.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Curve {
@@ -120,6 +152,26 @@ pub fn window_level(value: f32, window: f32, level: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn presets_are_sorted_and_unknown_names_are_refused() {
+        for name in ["grey", "bone", "heat"] {
+            let tf = TransferFunction::preset(name).unwrap();
+            let values: Vec<f32> = tf.control_points.iter().map(|p| p.value).collect();
+            assert!(values.windows(2).all(|w| w[0] <= w[1]), "{name} is not sorted");
+            assert!(values.len() >= 2);
+        }
+        assert!(TransferFunction::preset("rainbow").is_none());
+    }
+
+    #[test]
+    fn heat_runs_from_dark_to_white() {
+        let tf = TransferFunction::preset("heat").unwrap();
+        let low = tf.evaluate(0.0);
+        let high = tf.evaluate(1.0);
+        assert!(low.r < 0.01 && low.g < 0.01 && low.b < 0.01);
+        assert!(high.r > 0.99 && high.g > 0.99 && high.b > 0.99);
+    }
+
     use super::*;
 
     #[test]

@@ -90,6 +90,14 @@ pub fn sidebar(ui: &mut Ui, state: &mut ViewerState) {
             }
             ui.label(state.status.as_str());
             ui.label("");
+            ui.label("Transfer function preset");
+            for name in ["grey", "bone", "heat"] {
+                if ui.button(name) {
+                    if let Some(tf) = TransferFunction::preset(name) {
+                        state.transfer = tf;
+                    }
+                }
+            }
             transfer_editor(ui, &mut state.transfer);
         }
         ViewMode::Points => {
