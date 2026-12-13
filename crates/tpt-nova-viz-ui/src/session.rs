@@ -5,11 +5,14 @@
 use crate::open::SESSION_SUFFIX;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use tpt_nova_viz_measure::HistoryEntry;
 
 /// The session format this build writes and reads.
 pub const SESSION_VERSION: u32 = 1;
 /// Largest session file that will be read. A session is a few hundred bytes.
 pub const MAX_SESSION_BYTES: u64 = 1 << 20;
+/// Most measurements a session file may hold.
+pub const MAX_SESSION_MEASUREMENTS: usize = 1000;
 
 /// The view settings and the source they apply to. Modes and kinds are stored as words, so the
 /// file reads well and survives changes to the Rust enums.
@@ -33,6 +36,10 @@ pub struct Session {
     pub pan_x: f64,
     #[serde(default)]
     pub pan_y: f64,
+    /// Completed measurements, oldest first, as the history holds them. A session saved before
+    /// measurements were kept has none.
+    #[serde(default)]
+    pub measurements: Vec<HistoryEntry>,
 }
 
 /// The file a session for `source` is saved to: the source's name with `.nviz.json` appended,
@@ -81,6 +88,17 @@ pub fn validate(s: &Session) -> Result<(), String> {
     if s.zoom <= 0.0 {
         return Err("session zoom must be positive".into());
     }
+    if s.measurements.len() > MAX_SESSION_MEASUREMENTS {
+        return Err(format!(
+            "session has more than {MAX_SESSION_MEASUREMENTS} measurements"
+        ));
+    }
+    for m in &s.measurements {
+        let points_ok = m.points.iter().flatten().all(|v| v.is_finite());
+        if !points_ok || m.value.is_some_and(|v| !v.is_finite()) {
+            return Err(format!("measurement {:?} has a number that is not finite", m.label));
+        }
+    }
     Ok(())
 }
 
@@ -112,6 +130,7 @@ pub fn write_session(path: &Path, session: &Session) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use tpt_nova_viz_measure::{MeasurementKind, MeasurementUnit};
 
     fn sample() -> Session {
         Session {
@@ -127,6 +146,7 @@ mod tests {
             zoom: 1.25,
             pan_x: 0.0,
             pan_y: 0.0,
+            measurements: Vec::new(),
         }
     }
 
@@ -138,6 +158,33 @@ mod tests {
         assert_eq!(path.file_name().unwrap(), "round-trip.obj.nviz.json");
         write_session(&path, &sample()).unwrap();
         assert_eq!(read_session(&path).unwrap(), sample());
+    }
+
+    #[test]
+    fn measurements_round_trip_and_non_finite_points_are_refused() {
+        let mut s = sample();
+        s.measurements.push(HistoryEntry {
+            label: "distance 1".into(),
+            kind: MeasurementKind::Distance,
+            unit: MeasurementUnit::Millimeters,
+            value: Some(12.5),
+            points: vec![[0.0, 0.0, 0.0], [12.5, 0.0, 0.0]],
+        });
+        validate(&s).unwrap();
+        let text = serde_json::to_string(&s).unwrap();
+        let back: Session = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, s);
+        s.measurements[0].points[1][0] = f64::NAN;
+        assert!(validate(&s).is_err());
+    }
+
+    #[test]
+    fn a_session_saved_before_measurements_still_reads() {
+        let mut value = serde_json::to_value(sample()).unwrap();
+        value.as_object_mut().unwrap().remove("measurements");
+        let old: Session = serde_json::from_value(value).unwrap();
+        assert!(old.measurements.is_empty());
+        validate(&old).unwrap();
     }
 
     #[test]

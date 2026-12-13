@@ -349,6 +349,8 @@ impl Viewer {
             zoom: session.zoom,
             pan: [session.pan_x, session.pan_y],
         };
+        self.history.entries = session.measurements.clone();
+        self.history.undone.clear();
         self.session_mode = Some(mode);
         self.open_path(source);
     }
@@ -372,6 +374,7 @@ impl Viewer {
             zoom: self.orbit.zoom,
             pan_x: self.orbit.pan[0],
             pan_y: self.orbit.pan[1],
+            measurements: self.history.entries.clone(),
         };
         let path = session_path(&source);
         self.state.status = match write_session(&path, &session) {
@@ -1310,6 +1313,7 @@ mod tests {
             zoom: 1.0,
             pan_x: 0.0,
             pan_y: 0.0,
+            measurements: Vec::new(),
         };
         write_session(&looping, &session).unwrap();
         let mut viewer = Viewer::new(phantom().unwrap());
