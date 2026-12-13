@@ -33,6 +33,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "Drop a file",
         "Open a volume, point cloud, CAD model or session",
     ),
+    ("F12", "Save the window as a PNG beside the source"),
     ("Ctrl+Z", "Undo the last measurement"),
     ("Ctrl+Y or Ctrl+Shift+Z", "Redo a measurement"),
     ("? or F1", "Show or hide this list"),

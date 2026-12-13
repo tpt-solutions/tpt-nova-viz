@@ -23,7 +23,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tpt_nova_viz_cad::CadModel;
 use tpt_nova_viz_core::{Aabb, DVec3, RgbaImage, VizResult};
-use tpt_nova_viz_export::ExportHandle;
+use tpt_nova_viz_export::{write_image, ExportHandle};
 use tpt_nova_viz_gui::{open_file, open_folder, Input, Ui, UiState, GAP, ROW};
 use tpt_nova_viz_measure::{Measurement, MeasurementHistory, MeasurementKind, MeasurementUnit};
 use tpt_nova_viz_pointcloud::Octree;
@@ -205,6 +205,8 @@ struct Viewer {
     session_mode: Option<ViewMode>,
     /// Joins the chunks of a dropped path.
     drop_path: PathAssembler,
+    /// Set by F12. The next frame's picture is saved as a PNG.
+    screenshot_due: bool,
 }
 
 impl Viewer {
@@ -264,6 +266,7 @@ impl Viewer {
             source: None,
             session_mode: None,
             drop_path: PathAssembler::new(),
+            screenshot_due: false,
         }
     }
 
@@ -518,6 +521,7 @@ impl Viewer {
             // `?` is Shift+Slash on most layouts.
             KeyCode::Slash if shift => self.state.show_shortcuts = !self.state.show_shortcuts,
             KeyCode::F1 => self.state.show_shortcuts = !self.state.show_shortcuts,
+            KeyCode::F12 => self.screenshot_due = true,
             KeyCode::Escape => self.state.show_shortcuts = false,
             _ => {}
         }
@@ -577,6 +581,13 @@ impl Viewer {
             shortcut_overlay(&mut ui);
         }
         self.slice_pointer();
+        if std::mem::take(&mut self.screenshot_due) {
+            let path = screenshot_path(self.source.as_ref().map(|(_, p)| p.as_path()));
+            self.state.status = match write_image(&canvas, &path) {
+                Ok(()) => format!("Saved screenshot to {}", path.display()),
+                Err(e) => format!("Screenshot failed: {e}"),
+            };
+        }
 
         tpt_nova_viz_window::present(window, &canvas).map_err(|e| e.to_string())?;
         self.end_frame_input();
@@ -1106,6 +1117,28 @@ impl Viewer {
 }
 
 /// The word a session file uses for a view mode.
+/// Where F12 saves the window: beside the source, as `<name>.screenshot-N.png`, with the first N
+/// that is not taken. With no source, the name is `view` in the current folder.
+fn screenshot_path(source: Option<&Path>) -> PathBuf {
+    let (dir, stem) = match source {
+        Some(p) => (
+            p.parent().unwrap_or(Path::new(".")).to_path_buf(),
+            p.file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "view".into()),
+        ),
+        None => (PathBuf::from("."), "view".into()),
+    };
+    let mut n = 1u32;
+    loop {
+        let candidate = dir.join(format!("{stem}.screenshot-{n}.png"));
+        if !candidate.exists() || n == u32::MAX {
+            return candidate;
+        }
+        n += 1;
+    }
+}
+
 fn mode_name(mode: ViewMode) -> &'static str {
     match mode {
         ViewMode::Volume => "volume",
@@ -1138,6 +1171,24 @@ fn kind_name(kind: SourceKind) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_screenshot_takes_the_next_free_number_beside_the_source() {
+        let dir = std::env::temp_dir().join("tpt-nova-viz-screenshot-names");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let source = dir.join("bracket.obj");
+        assert_eq!(
+            screenshot_path(Some(&source)),
+            dir.join("bracket.obj.screenshot-1.png")
+        );
+        std::fs::write(dir.join("bracket.obj.screenshot-1.png"), b"x").unwrap();
+        std::fs::write(dir.join("bracket.obj.screenshot-2.png"), b"x").unwrap();
+        assert_eq!(
+            screenshot_path(Some(&source)),
+            dir.join("bracket.obj.screenshot-3.png")
+        );
+    }
 
     fn bracket() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/bracket.obj")
