@@ -111,6 +111,18 @@ jobs:
       # The browser crate is CPU-only. It reads NRRD and DICOM through tpt-nova-viz-volume, which
       # builds for wasm32, so this job checks the browser crate and its readers together.
       - run: cargo check -p tpt-nova-viz-web --target wasm32-unknown-unknown
+      # The same build as pages.yml, so a package that only fails in wasm-pack (or lacks the exports
+      # the page imports) is caught here rather than on the Pages deploy.
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: wasm-pack
+      - name: Build the browser package with wasm-pack
+        run: wasm-pack build crates/tpt-nova-viz-web --target web --out-dir "$RUNNER_TEMP/pkg"
+      - name: Check the page's imports are exported
+        run: |
+          for name in WebVolume GpuVolumeView; do
+            grep -q "$name" "$RUNNER_TEMP/pkg/tpt_nova_viz_web.js" || { echo "missing export $name"; exit 1; }
+          done
 
   # The crates are publish = false, so cargo-semver-checks has no published release to compare
   # against and skips them. The job is in place for the first release PR, when the crates are
