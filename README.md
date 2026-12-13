@@ -88,6 +88,7 @@ Enable the pre-commit hook once per clone with `git config core.hooksPath .githo
 
 ## Guides
 
+- [Getting started](docs/getting-started.md): a 60-second tour, the formats each tool reads, and troubleshooting.
 - [Cookbook](docs/cookbook.md): recipes for the command line, Python, MCP and the viewer.
 - [Extending](docs/extending.md): the extension points, and which ones are plug-ins.
 - [Ideas](docs/ideas.md): the ideas evaluated, with a verdict for each.
