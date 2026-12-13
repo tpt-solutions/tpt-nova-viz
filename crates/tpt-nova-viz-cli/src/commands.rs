@@ -216,12 +216,24 @@ pub fn measure(path: &Path, kind: &str, points: &[DVec3], units: CadUnits) -> Cm
 /// Converts a CAD file. The output format follows the output extension: OBJ, STL (binary),
 /// or glTF/GLB.
 pub fn convert(input: &Path, output: &Path) -> CmdResult {
-    let model = load_cad(input).map_err(fail)?;
     let ext = output
         .extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
         .unwrap_or_default();
+    if matches!(file_kind(input)?, FileKind::PointCloud) {
+        if ext != "xyz" && ext != "pts" {
+            return Err(format!("cannot write .{ext} from a point cloud; use xyz or pts"));
+        }
+        let points = load_file(input).map_err(fail)?;
+        std::fs::write(output, point_text(points.iter(), &ext)).map_err(fail)?;
+        return Ok(format!(
+            "wrote {} points to {}",
+            points.len(),
+            output.display()
+        ));
+    }
+    let model = load_cad(input).map_err(fail)?;
     match ext.as_str() {
         "obj" => std::fs::write(output, write_obj(&model)).map_err(fail)?,
         "stl" => std::fs::write(output, write_stl_binary(&model)).map_err(fail)?,
@@ -331,23 +343,43 @@ pub fn decimate(input: &Path, output: &Path, every: usize) -> CmdResult {
     }
     let points = load_file(input).map_err(fail)?;
     let kept: Vec<&Point> = points.iter().step_by(every).collect();
-    let mut text = String::new();
-    if ext == "pts" {
-        text.push_str(&format!("{}\n", kept.len()));
-    }
-    for p in &kept {
-        text.push_str(&format!(
-            "{} {} {} {} {} {} {}\n",
-            p.position.x, p.position.y, p.position.z, p.intensity, p.rgb[0], p.rgb[1], p.rgb[2]
-        ));
-    }
-    std::fs::write(output, text).map_err(fail)?;
+    std::fs::write(output, point_text(kept.iter().copied(), &ext)).map_err(fail)?;
     Ok(format!(
         "wrote {} of {} points to {}",
         kept.len(),
         points.len(),
         output.display()
     ))
+}
+
+/// Text for points in the XYZ or PTS layout. Each line is `x y z intensity r g b`, and a PTS
+/// file starts with its point count.
+fn point_text<'a>(points: impl ExactSizeIterator<Item = &'a Point>, ext: &str) -> String {
+    let mut text = String::new();
+    if ext == "pts" {
+        text.push_str(&format!("{}\n", points.len()));
+    }
+    for p in points {
+        text.push_str(&format!(
+            "{} {} {} {} {} {} {}\n",
+            p.position.x, p.position.y, p.position.z, p.intensity, p.rgb[0], p.rgb[1], p.rgb[2]
+        ));
+    }
+    text
+}
+
+/// `diff` as a JSON object with the four lists: `added`, `removed`, `changed` and `unchanged`.
+pub fn diff_json(old: &Path, new: &Path) -> CmdResult {
+    let a = load_cad(old).map_err(fail)?;
+    let b = load_cad(new).map_err(fail)?;
+    let d = tpt_nova_viz_cad::diff_models(&a, &b, tpt_nova_viz_cad::DiffTolerance::default());
+    serde_json::to_string_pretty(&json!({
+        "added": d.added,
+        "removed": d.removed,
+        "changed": d.changed,
+        "unchanged": d.unchanged,
+    }))
+    .map_err(fail)
 }
 
 /// A completion script for `shell` (`bash`, `zsh` or `powershell`) that completes the command
@@ -395,6 +427,9 @@ pub struct RenderOptions {
     /// Image size for CAD models and point clouds, in pixels.
     pub width: u32,
     pub height: u32,
+    /// For CAD models and point clouds: write this many frames around a full turn into the
+    /// output folder, instead of one image. Volumes ignore it.
+    pub turntable: Option<u32>,
 }
 
 impl Default for RenderOptions {
@@ -407,6 +442,7 @@ impl Default for RenderOptions {
             view: ViewName::default(),
             width: 800,
             height: 600,
+            turntable: None,
         }
     }
 }
@@ -415,7 +451,20 @@ impl Default for RenderOptions {
 /// a volume. For volumes the values are normalised to `0..=1` first, so the window and level are
 /// fractions of the volume's value range.
 pub fn render(path: &Path, output: &Path, opts: &RenderOptions) -> CmdResult {
-    match file_kind(path)? {
+    let kind = file_kind(path)?;
+    if let (Some(frames), FileKind::Cad | FileKind::PointCloud) = (opts.turntable, &kind) {
+        let n = view::render_turntable(
+            path,
+            output,
+            matches!(kind, FileKind::Cad),
+            frames,
+            opts.width,
+            opts.height,
+        )
+        .map_err(fail)?;
+        return Ok(format!("wrote {n} frames to {}", output.display()));
+    }
+    match kind {
         FileKind::Cad => {
             view::render_cad(path, output, opts.view, opts.width, opts.height).map_err(fail)?;
             return Ok(format!("wrote {}", output.display()));
@@ -449,4 +498,30 @@ pub fn render(path: &Path, output: &Path, opts: &RenderOptions) -> CmdResult {
         img.width,
         img.height
     ))
+}
+
+#[cfg(test)]
+mod point_text_tests {
+    use super::point_text;
+    use tpt_nova_viz_core::DVec3;
+    use tpt_nova_viz_pointcloud::Point;
+
+    fn point(x: f64) -> Point {
+        Point {
+            intensity: 7,
+            rgb: [1, 2, 3],
+            ..Point::at(DVec3::new(x, 0.0, 0.0))
+        }
+    }
+
+    #[test]
+    fn pts_starts_with_count_and_xyz_does_not() {
+        let points = [point(1.0), point(2.0)];
+        let pts = point_text(points.iter(), "pts");
+        assert_eq!(pts.lines().next(), Some("2"));
+        assert_eq!(pts.lines().count(), 3);
+        let xyz = point_text(points.iter(), "xyz");
+        assert_eq!(xyz.lines().count(), 2);
+        assert!(xyz.starts_with("1 0 0 7 1 2 3\n"));
+    }
 }

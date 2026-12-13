@@ -13,21 +13,25 @@ tpt-nova-viz: headless tools for point clouds, CAD models and volumes
 
 USAGE:
     tpt-nova-viz info <file-or-dicom-folder> [--json]
-    tpt-nova-viz decimate <cloud.las|pts|xyz> <out.xyz|out.pts> [--every N]
+    tpt-nova-viz decimate <cloud.las|pts|xyz> <out.xyz|out.pts> [--every N] [--json]
     tpt-nova-viz completions <bash|zsh|powershell>
     tpt-nova-viz run <job.toml>
                         (runs the [[step]] tables in order; each step takes the
                          same arguments as its command, as keys, such as
                          command = 'render', input = 'a.nrrd', output = 'a.png')
     tpt-nova-viz measure <cad-file> distance <x,y,z> <x,y,z> [--units mm]
-    tpt-nova-viz measure <cad-file> area|volume [--units mm]
+    tpt-nova-viz measure <cad-file> area|volume [--units mm] [--json]
     tpt-nova-viz convert <cad-file> <out.obj|out.stl|out.gltf|out.glb>
-    tpt-nova-viz diff <old-cad-file> <new-cad-file>
+    tpt-nova-viz convert <cloud.las|pts|xyz> <out.xyz|out.pts> [--json]
+    tpt-nova-viz diff <old-cad-file> <new-cad-file> [--json]
     tpt-nova-viz render <volume-file-or-dicom-folder> <out.png|out.jpg>
                         [--axis axial|coronal|sagittal] [--index N]
-                        [--window W] [--level L]
+                        [--window W] [--level L] [--json]
     tpt-nova-viz render <cad-file-or-point-cloud> <out.png|out.jpg>
-                        [--view front|top|iso] [--size WxH]
+                        [--view front|top|iso] [--size WxH] [--json]
+    tpt-nova-viz render <cad-file-or-point-cloud> <out-folder>
+                        --turntable N [--size WxH]
+                        (N frames, 1 to 360, written as frame_000.png onwards)
     tpt-nova-viz mcp [--root DIR]...
                         (tools read and write only under the given folders;
                          default: the current folder)
@@ -84,6 +88,22 @@ fn take_flag(args: &mut Vec<String>, name: &str) -> Result<Option<String>, Failu
     Ok(Some(value))
 }
 
+/// Removes a bare `--name` switch from `args` and reports whether it was there.
+fn take_bool(args: &mut Vec<String>, name: &str) -> bool {
+    let had = args.iter().any(|a| a == name);
+    args.retain(|a| a != name);
+    had
+}
+
+/// The text a command printed, or with `--json` a JSON object holding it as `message`.
+fn reply(command: &str, message: &str, json: bool) -> Result<String, Failure> {
+    if !json {
+        return Ok(message.to_string());
+    }
+    serde_json::to_string_pretty(&serde_json::json!({ "command": command, "message": message }))
+        .map_err(|e| Failure::Run(e.to_string()))
+}
+
 fn units_flag(args: &mut Vec<String>) -> Result<CadUnits, Failure> {
     match take_flag(args, "--units")? {
         Some(u) => Ok(parse_units(&u)?),
@@ -113,6 +133,7 @@ pub fn run(raw: &[String]) -> Result<String, Failure> {
             Ok(commands::info(Path::new(path))?.trim_end().to_string())
         }
         "decimate" => {
+            let json = take_bool(&mut args, "--json");
             let every = take_flag(&mut args, "--every")?.unwrap_or_else(|| "2".into());
             let every: usize = every
                 .parse()
@@ -123,11 +144,8 @@ pub fn run(raw: &[String]) -> Result<String, Failure> {
                         .into(),
                 ));
             };
-            Ok(commands::decimate(
-                Path::new(input),
-                Path::new(output),
-                every,
-            )?)
+            let msg = commands::decimate(Path::new(input), Path::new(output), every)?;
+            reply("decimate", &msg, json)
         }
         "completions" => {
             let [shell] = args.as_slice() else {
@@ -138,6 +156,7 @@ pub fn run(raw: &[String]) -> Result<String, Failure> {
             Ok(commands::completion_script(shell)?.trim_end().to_string())
         }
         "measure" => {
+            let json = take_bool(&mut args, "--json");
             let units = units_flag(&mut args)?;
             let (Some(path), Some(kind)) = (args.first().cloned(), args.get(1).cloned()) else {
                 return Err(Failure::Usage(
@@ -148,20 +167,27 @@ pub fn run(raw: &[String]) -> Result<String, Failure> {
                 .iter()
                 .map(|p| parse_point(p))
                 .collect::<Result<Vec<_>, _>>()?;
-            Ok(commands::measure(Path::new(&path), &kind, &points, units)?)
+            let msg = commands::measure(Path::new(&path), &kind, &points, units)?;
+            reply("measure", &msg, json)
         }
         "convert" => {
+            let json = take_bool(&mut args, "--json");
             let [input, output] = args.as_slice() else {
                 return Err(Failure::Usage(
                     "convert takes an input and an output file".into(),
                 ));
             };
-            Ok(commands::convert(Path::new(input), Path::new(output))?)
+            let msg = commands::convert(Path::new(input), Path::new(output))?;
+            reply("convert", &msg, json)
         }
         "diff" => {
+            let json = take_bool(&mut args, "--json");
             let [old, new] = args.as_slice() else {
                 return Err(Failure::Usage("diff takes two CAD files".into()));
             };
+            if json {
+                return Ok(commands::diff_json(Path::new(old), Path::new(new))?);
+            }
             Ok(commands::diff(Path::new(old), Path::new(new))?)
         }
         "render" => {
@@ -193,13 +219,18 @@ pub fn run(raw: &[String]) -> Result<String, Failure> {
                 opts.width = w;
                 opts.height = h;
             }
+            if let Some(n) = take_flag(&mut args, "--turntable")? {
+                opts.turntable = Some(view::parse_frames(&n).map_err(Failure::Usage)?);
+            }
+            let json = take_bool(&mut args, "--json");
             let [input, output] = args.as_slice() else {
                 return Err(Failure::Usage(
-                    "render takes an input and an output image".into(),
+                    "render takes an input and an output image (a folder with --turntable)".into(),
                 ));
             };
             let out: PathBuf = output.into();
-            Ok(commands::render(Path::new(input), &out, &opts)?)
+            let msg = commands::render(Path::new(input), &out, &opts)?;
+            reply("render", &msg, json)
         }
         "run" => {
             let [job_file] = args.as_slice() else {
