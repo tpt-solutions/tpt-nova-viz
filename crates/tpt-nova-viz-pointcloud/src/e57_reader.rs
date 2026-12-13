@@ -17,6 +17,16 @@ fn e57_err(e: e57::Error) -> VizError {
 /// memory, so a file that declares more is refused instead of exhausting the machine.
 pub const MAX_E57_POINTS: usize = 1 << 27;
 
+/// Refuses one more point once `held` points are kept, so a file over the cap is an error.
+fn ensure_room(held: usize) -> VizResult<()> {
+    if held >= MAX_E57_POINTS {
+        return Err(VizError::Format(format!(
+            "E57 file has more than {MAX_E57_POINTS} points"
+        )));
+    }
+    Ok(())
+}
+
 /// Loads every point cloud in an E57 file into one list of points.
 pub fn load_e57(path: &Path) -> VizResult<Vec<Point>> {
     let mut reader = e57::E57Reader::from_file(path).map_err(e57_err)?;
@@ -31,11 +41,7 @@ pub fn load_e57(path: &Path) -> VizResult<Vec<Point>> {
             let e57::CartesianCoordinate::Valid { x, y, z } = point.cartesian else {
                 continue;
             };
-            if out.len() >= MAX_E57_POINTS {
-                return Err(VizError::Format(format!(
-                    "E57 file has more than {MAX_E57_POINTS} points"
-                )));
-            }
+            ensure_room(out.len())?;
             let mut p = Point::at(DVec3::new(x, y, z));
             if let Some(c) = point.color {
                 p.rgb = [unit_to_u8(c.red), unit_to_u8(c.green), unit_to_u8(c.blue)];
@@ -55,6 +61,15 @@ fn unit_to_u8(v: f32) -> u8 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_point_cap_refuses_the_point_after_the_limit() {
+        assert!(ensure_room(MAX_E57_POINTS - 1).is_ok());
+        assert!(matches!(
+            ensure_room(MAX_E57_POINTS),
+            Err(VizError::Format(_))
+        ));
+    }
+
     use super::*;
 
     #[test]

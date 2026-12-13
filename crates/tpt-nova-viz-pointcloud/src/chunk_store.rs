@@ -205,6 +205,23 @@ mod tests {
     }
 
     #[test]
+    fn a_rewrite_replaces_the_chunk_and_leaves_no_temp_file() {
+        let dir = temp_dir("atomic");
+        let store = ChunkStore::open(dir.clone()).unwrap();
+        store.write(ChunkId(3), &sample(10)).unwrap();
+        let second = sample(20);
+        store.write(ChunkId(3), &second).unwrap();
+        assert_eq!(store.read(ChunkId(3)).unwrap(), second);
+        let leftovers: Vec<String> = fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "temp files left behind: {leftovers:?}");
+    }
+
+    #[test]
     fn octree_nodes_round_trip_through_the_store() {
         let store = ChunkStore::open(temp_dir("octree")).unwrap();
         let tree = Octree::build(sample(300), 32, 8).unwrap();
