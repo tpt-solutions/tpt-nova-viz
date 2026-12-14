@@ -431,6 +431,10 @@ fn str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
 }
 
 fn call_tool(name: &str, args: &Value) -> Result<String, String> {
+    #[cfg(test)]
+    if name == "test_panic" {
+        panic!("the test tool panics on purpose");
+    }
     match name {
         "info" => commands::info(&path_arg(args, "path")?),
         "measure" => {
@@ -490,6 +494,23 @@ mod tests {
     fn notifications_get_no_reply() {
         let msg = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
         assert!(handle(&msg).is_none());
+    }
+
+    #[test]
+    fn a_panicking_tool_is_a_failed_call_and_the_server_keeps_serving() {
+        // The panic message is printed to stderr by the test harness, as expected.
+        let reply = call(
+            "tools/call",
+            json!({ "name": "test_panic", "arguments": {} }),
+        );
+        assert_eq!(reply["result"]["isError"], true);
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("internal error"), "got: {text}");
+        let again = call("ping", json!({}));
+        assert!(
+            again["result"].is_object(),
+            "the next request is still answered"
+        );
     }
 
     #[test]

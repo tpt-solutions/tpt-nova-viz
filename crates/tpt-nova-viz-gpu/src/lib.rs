@@ -111,6 +111,20 @@ fn map_vk<E: std::fmt::Debug>(e: E) -> VizError {
     VizError::Unsupported(format!("Vulkan: {e:?}"))
 }
 
+/// What a failed fence wait means. A timeout leaves the GPU still using the command buffer and the
+/// fence, so they must not be freed; the flag is true for that case and for no other.
+fn fence_failure(e: vk::Result) -> (VizError, bool) {
+    if e == vk::Result::TIMEOUT {
+        let err = VizError::Unsupported(format!(
+            "GPU did not finish within {} s",
+            GPU_TIMEOUT_NS / 1_000_000_000
+        ));
+        (err, true)
+    } else {
+        (map_vk(e), false)
+    }
+}
+
 impl GpuContext {
     /// Opens the Vulkan loader and creates a device with a compute queue. A discrete GPU is
     /// preferred over an integrated one.
@@ -695,17 +709,11 @@ impl GpuContext {
             let result = unsafe { d.queue_submit(self.queue, &[submit], fence) }
                 .map_err(map_vk)
                 .and_then(|()| {
-                    match unsafe { d.wait_for_fences(&[fence], true, GPU_TIMEOUT_NS) } {
-                        Ok(()) => Ok(()),
-                        Err(e) if e == vk::Result::TIMEOUT => {
-                            leaked = true;
-                            Err(VizError::Unsupported(format!(
-                                "GPU did not finish within {} s",
-                                GPU_TIMEOUT_NS / 1_000_000_000
-                            )))
-                        }
-                        Err(e) => Err(map_vk(e)),
-                    }
+                    unsafe { d.wait_for_fences(&[fence], true, GPU_TIMEOUT_NS) }.map_err(|e| {
+                        let (err, pending) = fence_failure(e);
+                        leaked = pending;
+                        err
+                    })
                 });
             if !leaked {
                 unsafe { d.destroy_fence(fence, None) };
@@ -887,4 +895,30 @@ fn flat_bytes(lut: &[[f32; 4]]) -> Vec<u8> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod fence_tests {
+    use super::*;
+
+    #[test]
+    fn a_fence_timeout_names_the_wait_and_keeps_the_objects_alive() {
+        let (err, pending) = fence_failure(vk::Result::TIMEOUT);
+        assert!(
+            pending,
+            "the GPU may still use the command buffer, so it must not be freed"
+        );
+        let text = err.to_string();
+        assert!(text.contains("did not finish within 30 s"), "got: {text}");
+    }
+
+    #[test]
+    fn other_fence_errors_are_returned_and_the_objects_are_freed() {
+        let (err, pending) = fence_failure(vk::Result::ERROR_DEVICE_LOST);
+        assert!(
+            !pending,
+            "a lost device is not pending work, so the objects are freed"
+        );
+        assert!(err.to_string().contains("DEVICE_LOST"), "got: {err}");
+    }
 }

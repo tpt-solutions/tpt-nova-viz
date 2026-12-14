@@ -86,11 +86,14 @@ fn check_size(width: u32, height: u32) -> VizResult<()> {
     Ok(())
 }
 
+/// Draws one frame of a subject for the given view and image size.
+type DrawFn = Box<dyn Fn(&ViewParams, u32, u32) -> VizResult<RgbaImage>>;
+
 /// A loaded CAD model or point cloud that can be drawn from any viewpoint. Loading happens once,
 /// so a turntable of many frames reads the file only once.
 pub struct Subject {
     bounds: Aabb,
-    draw: Box<dyn Fn(&ViewParams, u32, u32) -> VizResult<RgbaImage>>,
+    draw: DrawFn,
 }
 
 impl Subject {
