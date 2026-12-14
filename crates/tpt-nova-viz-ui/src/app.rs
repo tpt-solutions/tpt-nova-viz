@@ -245,6 +245,9 @@ struct Viewer {
     drop_path: PathAssembler,
     /// Set by F12. The next frame's picture is saved as a PNG.
     screenshot_due: bool,
+    /// DPI scale of the window, from the last frame. The UI is laid out in logical pixels and
+    /// scaled up to the window's physical pixels when it is presented.
+    scale: f32,
 }
 
 impl Viewer {
@@ -309,6 +312,7 @@ impl Viewer {
             session_mode: None,
             drop_path: PathAssembler::new(),
             screenshot_due: false,
+            scale: 1.0,
         }
     }
 
@@ -600,7 +604,7 @@ impl Viewer {
     fn on_event(&mut self, event: &WindowEvent) {
         match event {
             WindowEvent::CursorMoved { position, .. } => {
-                self.input.pos = [position.x as f32, position.y as f32];
+                self.input.pos = logical_pos([position.x as f32, position.y as f32], self.scale);
             }
             WindowEvent::MouseInput { state, button } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => {
@@ -670,7 +674,9 @@ impl Viewer {
     /// present. The edge flags of the input are cleared at the end.
     fn frame(&mut self, window: &Window) -> Result<(), Box<dyn Error>> {
         let size = window.size();
-        let (w, h) = (size.width.max(1), size.height.max(1));
+        let (pw, ph) = (size.width.max(1), size.height.max(1));
+        self.scale = window_scale(window);
+        let (w, h) = (logical_size(pw, self.scale), logical_size(ph, self.scale));
         let vw = w.saturating_sub(SIDEBAR_W).max(1);
         let vh = h.saturating_sub(STATUS_H).max(1);
         self.viewport_px = (vw, vh);
@@ -720,15 +726,17 @@ impl Viewer {
             shortcut_overlay(&mut ui);
         }
         self.slice_pointer();
+        // The screenshot is the window as presented, so it is taken from the scaled frame.
+        let frame = to_physical(canvas, pw, ph);
         if std::mem::take(&mut self.screenshot_due) {
             let path = screenshot_path(self.source.as_ref().map(|(_, p)| p.as_path()));
-            self.state.status = match write_image(&canvas, &path) {
+            self.state.status = match write_image(&frame, &path) {
                 Ok(()) => format!("Saved screenshot to {}", path.display()),
                 Err(e) => format!("Screenshot failed: {e}"),
             };
         }
 
-        tpt_nova_viz_window::present(window, &canvas).map_err(|e| e.to_string())?;
+        tpt_nova_viz_window::present(window, &frame).map_err(|e| e.to_string())?;
         self.end_frame_input();
         Ok(())
     }
@@ -1655,5 +1663,99 @@ mod tests {
         viewer.input.pressed = true;
         viewer.slice_pointer();
         assert_eq!(viewer.state.slice_click, Some([0.5, 0.5]));
+    }
+}
+
+/// The window's DPI scale factor, or 1 when the platform reports none usable.
+fn window_scale(window: &Window) -> f32 {
+    let s = window.scale_factor() as f32;
+    if s.is_finite() && s > 0.0 {
+        s
+    } else {
+        1.0
+    }
+}
+
+/// A window size in logical pixels: the physical size divided by the scale, rounded down and at
+/// least one.
+fn logical_size(physical: u32, scale: f32) -> u32 {
+    ((physical as f32 / scale).floor() as u32).max(1)
+}
+
+/// A pointer position in logical pixels, from the physical position the window reports.
+fn logical_pos(physical: [f32; 2], scale: f32) -> [f32; 2] {
+    [physical[0] / scale, physical[1] / scale]
+}
+
+/// Scales a logical frame up to `pw` by `ph` physical pixels. Each physical pixel takes the colour
+/// of the logical pixel under it, so a scale of 2 repeats every pixel as a 2 by 2 block. A frame
+/// already at the physical size is returned unchanged.
+fn to_physical(canvas: RgbaImage, pw: u32, ph: u32) -> RgbaImage {
+    if canvas.width == pw && canvas.height == ph {
+        return canvas;
+    }
+    let mut out = RgbaImage::new(pw, ph);
+    let (sw, sh) = (u64::from(canvas.width), u64::from(canvas.height));
+    for y in 0..ph {
+        let sy = (u64::from(y) * sh / u64::from(ph)) as usize;
+        for x in 0..pw {
+            let sx = (u64::from(x) * sw / u64::from(pw)) as usize;
+            let src = (sy * canvas.width as usize + sx) * 4;
+            let dst = (y as usize * pw as usize + x as usize) * 4;
+            out.pixels[dst..dst + 4].copy_from_slice(&canvas.pixels[src..src + 4]);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod hidpi_tests {
+    use super::*;
+
+    #[test]
+    fn a_pointer_and_a_window_size_are_in_logical_pixels() {
+        assert_eq!(logical_pos([300.0, 200.0], 2.0), [150.0, 100.0]);
+        assert_eq!(logical_size(1536, 1.5), 1024);
+        assert_eq!(logical_size(1537, 1.5), 1024, "the size rounds down");
+        assert_eq!(logical_size(0, 2.0), 1, "never less than one pixel");
+        assert_eq!(
+            logical_pos([7.0, 3.0], 1.0),
+            [7.0, 3.0],
+            "100 per cent is unchanged"
+        );
+    }
+
+    #[test]
+    fn each_logical_pixel_is_repeated_when_the_frame_is_scaled_up() {
+        let mut logical = RgbaImage::new(2, 2);
+        logical.set(0, 0, [255, 0, 0, 255]);
+        logical.set(1, 0, [0, 255, 0, 255]);
+        logical.set(0, 1, [0, 0, 255, 255]);
+        logical.set(1, 1, [9, 9, 9, 255]);
+        let physical = to_physical(logical, 4, 4);
+        assert_eq!((physical.width, physical.height), (4, 4));
+        assert_eq!(physical.get(0, 0), [255, 0, 0, 255]);
+        assert_eq!(physical.get(1, 1), [255, 0, 0, 255]);
+        assert_eq!(physical.get(2, 0), [0, 255, 0, 255]);
+        assert_eq!(physical.get(3, 3), [9, 9, 9, 255]);
+    }
+
+    #[test]
+    fn a_fractional_scale_maps_every_physical_pixel_inside_the_frame() {
+        let mut logical = RgbaImage::new(2, 2);
+        logical.set(1, 1, [1, 2, 3, 255]);
+        let physical = to_physical(logical, 5, 3);
+        assert_eq!((physical.width, physical.height), (5, 3));
+        // The bottom right physical pixel falls in the bottom right logical pixel.
+        assert_eq!(physical.get(4, 2), [1, 2, 3, 255]);
+        assert_eq!(physical.get(0, 0), [0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn a_frame_already_at_the_window_size_is_kept_as_it_is() {
+        let mut logical = RgbaImage::new(3, 2);
+        logical.set(2, 1, [5, 6, 7, 8]);
+        let same = to_physical(logical, 3, 2);
+        assert_eq!(same.get(2, 1), [5, 6, 7, 8]);
     }
 }
