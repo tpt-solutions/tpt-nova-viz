@@ -157,7 +157,9 @@ impl GpuVolumeView {
             return Err(no_webgpu("no adapter"));
         }
         let adapter: GpuAdapter = adapter_value.unchecked_into();
-        let device: GpuDevice = JsFuture::from(adapter.request_device()).await?.unchecked_into();
+        let device: GpuDevice = JsFuture::from(adapter.request_device())
+            .await?
+            .unchecked_into();
         let queue = device.queue();
         let format = gpu.get_preferred_canvas_format();
 
@@ -176,7 +178,10 @@ impl GpuVolumeView {
         // Volume texture: one r32float value per voxel. TEXTURE_BINDING (4) | COPY_DST (2).
         let [nx, ny, nz] = volume.dims;
         let texture_desc: web_sys::GpuTextureDescriptor = object(&[
-            ("size", js_array(&[(nx as u32).into(), (ny as u32).into(), (nz as u32).into()]).into()),
+            (
+                "size",
+                js_array(&[(nx as u32).into(), (ny as u32).into(), (nz as u32).into()]).into(),
+            ),
             ("dimension", "3d".into()),
             ("format", "r32float".into()),
             ("usage", 6u32.into()),
@@ -213,12 +218,17 @@ impl GpuVolumeView {
 
         let module_desc: web_sys::GpuShaderModuleDescriptor = object(&[(
             "code",
-            SHADER.replace("STEPS_PLACEHOLDER", &STEPS.to_string()).into(),
+            SHADER
+                .replace("STEPS_PLACEHOLDER", &STEPS.to_string())
+                .into(),
         )])?
         .unchecked_into();
         let module: GpuShaderModule = device.create_shader_module(&module_desc);
 
-        let vertex = object(&[("module", module.clone().into()), ("entryPoint", "vs".into())])?;
+        let vertex = object(&[
+            ("module", module.clone().into()),
+            ("entryPoint", "vs".into()),
+        ])?;
         let fragment = object(&[
             ("module", module.into()),
             ("entryPoint", "fs".into()),
@@ -231,7 +241,10 @@ impl GpuVolumeView {
             ("layout", "auto".into()),
             ("vertex", vertex.into()),
             ("fragment", fragment.into()),
-            ("primitive", object(&[("topology", "triangle-list".into())])?.into()),
+            (
+                "primitive",
+                object(&[("topology", "triangle-list".into())])?.into(),
+            ),
         ])?
         .unchecked_into();
         let pipeline: GpuRenderPipeline = device.create_render_pipeline(&pipeline_desc)?;
@@ -241,16 +254,17 @@ impl GpuVolumeView {
         let entries = js_array(&[
             object(&[
                 ("binding", 0u32.into()),
-                ("resource", object(&[("buffer", params.clone().into())])?.into()),
+                (
+                    "resource",
+                    object(&[("buffer", params.clone().into())])?.into(),
+                ),
             ])?
             .into(),
             object(&[("binding", 1u32.into()), ("resource", view.into())])?.into(),
         ]);
-        let bind_desc: web_sys::GpuBindGroupDescriptor = object(&[
-            ("layout", bind_layout.into()),
-            ("entries", entries.into()),
-        ])?
-        .unchecked_into();
+        let bind_desc: web_sys::GpuBindGroupDescriptor =
+            object(&[("layout", bind_layout.into()), ("entries", entries.into())])?
+                .unchecked_into();
         let bind_group: GpuBindGroup = device.create_bind_group(&bind_desc);
 
         Ok(GpuVolumeView {
@@ -285,8 +299,11 @@ impl GpuVolumeView {
             0.0,
         ];
         let bytes: Vec<u8> = floats.iter().flat_map(|v| v.to_le_bytes()).collect();
-        self.queue
-            .write_buffer_with_u32_and_u8_array(&self.params, 0, &Uint8Array::from(bytes.as_slice()))?;
+        self.queue.write_buffer_with_u32_and_u8_array(
+            &self.params,
+            0,
+            &Uint8Array::from(bytes.as_slice()),
+        )?;
 
         let view = self.context.get_current_texture()?.create_view()?;
         let attachment = object(&[
@@ -304,11 +321,9 @@ impl GpuVolumeView {
                 .into(),
             ),
         ])?;
-        let pass_desc: web_sys::GpuRenderPassDescriptor = object(&[(
-            "colorAttachments",
-            js_array(&[attachment.into()]).into(),
-        )])?
-        .unchecked_into();
+        let pass_desc: web_sys::GpuRenderPassDescriptor =
+            object(&[("colorAttachments", js_array(&[attachment.into()]).into())])?
+                .unchecked_into();
 
         let encoder: GpuCommandEncoder = self.device.create_command_encoder();
         let pass = encoder.begin_render_pass(&pass_desc)?;

@@ -223,7 +223,9 @@ pub fn convert(input: &Path, output: &Path) -> CmdResult {
         .unwrap_or_default();
     if matches!(file_kind(input)?, FileKind::PointCloud) {
         if ext != "xyz" && ext != "pts" {
-            return Err(format!("cannot write .{ext} from a point cloud; use xyz or pts"));
+            return Err(format!(
+                "cannot write .{ext} from a point cloud; use xyz or pts"
+            ));
         }
         let points = load_file(input).map_err(fail)?;
         std::fs::write(output, point_text(points.iter(), &ext)).map_err(fail)?;

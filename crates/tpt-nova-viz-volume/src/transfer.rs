@@ -157,7 +157,10 @@ mod tests {
         for name in ["grey", "bone", "heat"] {
             let tf = TransferFunction::preset(name).unwrap();
             let values: Vec<f32> = tf.control_points.iter().map(|p| p.value).collect();
-            assert!(values.windows(2).all(|w| w[0] <= w[1]), "{name} is not sorted");
+            assert!(
+                values.windows(2).all(|w| w[0] <= w[1]),
+                "{name} is not sorted"
+            );
             assert!(values.len() >= 2);
         }
         assert!(TransferFunction::preset("rainbow").is_none());
