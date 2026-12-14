@@ -1289,22 +1289,38 @@ impl Viewer {
         }
         self.state.report_requested = false;
         let path = PathBuf::from(self.state.report_path.trim());
-        let index = self
+        // The report shows the view as the viewport has drawn it, so it matches the screen.
+        let view = if self.state.mode == ViewMode::Slice {
+            self.slice_img.clone()
+        } else {
+            self.view_img.clone()
+        };
+        let Some(view) = view else {
+            self.state.status = "Nothing in the viewport to report yet".into();
+            return;
+        };
+        let notes: Vec<String> = self
             .state
-            .slice_index
-            .min(slice_count(self.volume_cpu.dims, self.state.slice_axis).saturating_sub(1));
-        let slice: RgbaImage = render_slice(
-            &self.volume_cpu,
-            self.state.slice_axis,
-            index,
-            self.state.window,
-            self.state.level,
-        );
+            .notes
+            .iter()
+            .enumerate()
+            .map(|(i, n)| {
+                format!(
+                    "Note {}: {} at ({:.2}, {:.2}, {:.2}) model units",
+                    i + 1,
+                    n.text,
+                    n.at.x,
+                    n.at.y,
+                    n.at.z
+                )
+            })
+            .collect();
         self.state.status = match write_report(
             &path,
-            &slice,
+            &view,
             "Measurement report",
             &self.state.measure_lines,
+            &notes,
         ) {
             Ok(()) => format!("Saved report {}", path.display()),
             Err(err) => format!("Report failed: {err}"),

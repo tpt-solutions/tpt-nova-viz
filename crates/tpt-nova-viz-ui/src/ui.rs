@@ -171,6 +171,11 @@ pub fn sidebar(ui: &mut Ui, state: &mut ViewerState) {
             if ui.button("Remove last note") {
                 state.notes.pop();
             }
+            ui.label("Report file (.pdf)");
+            ui.text_field("report path", &mut state.report_path);
+            if ui.button("Save report (PDF)") {
+                state.report_requested = true;
+            }
             ui.label("Open a CAD file or drop one on the window");
         }
         ViewMode::Slice => {
