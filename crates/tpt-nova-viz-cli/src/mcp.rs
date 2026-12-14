@@ -779,6 +779,142 @@ mod tests {
         std::fs::remove_dir_all(&base).ok();
     }
 
+    /// Crafted malformed files and arguments, sent over the wire. Each request must get a normal
+    /// reply: a result or a failed call. A reply saying "internal error" means a loader panicked
+    /// and the guard caught it, which is still a bug in the loader, so it fails the test.
+    #[test]
+    fn malformed_files_and_arguments_are_failed_calls_and_the_server_keeps_serving() {
+        let root = shared_test_root().join("malformed-inputs");
+        std::fs::remove_dir_all(&root).ok();
+        std::fs::create_dir_all(&root).unwrap();
+        let file = |name: &str, bytes: &[u8]| -> String {
+            let path = root.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            path.display().to_string()
+        };
+        let mut stl = vec![0u8; 80];
+        stl.extend_from_slice(&u32::MAX.to_le_bytes());
+        stl.extend_from_slice(&[0xAB; 10]);
+        let obj = file("bad.obj", b"v 1 2\nf 1 2 99999999999999999999999\nf\n");
+        let empty = file("empty.obj", b"");
+        let bin_stl = file("bad.stl", &stl);
+        let gltf = file(
+            "bad.gltf",
+            br#"{"asset":{"version":"2.0"},"nodes":[{"children":[9]}],"scenes":[{"nodes":[0]}],"scene":0}"#,
+        );
+        let truncated = file("truncated.gltf", br#"{"nodes": ["#);
+        let nrrd = file(
+            "bad.nrrd",
+            b"NRRD0004\ntype: float\ndimension: 3\nsizes: -1 0 99999999999\nencoding: raw\n\n",
+        );
+        let pts = file("bad.pts", b"1 2\nnan x y z\n");
+        let step = file(
+            "bad.step",
+            b"ISO-10303-21;\nHEADER;\nDATA;\n#1=CARTESIAN_POINT('unterminated\n",
+        );
+        let ifc = file("bad.ifc", b"ISO-10303-21;\nDATA;\n#1=IFCWALL(\nENDSEC;\n");
+        let las = file("bad.las", b"LASF\x00\x01");
+        let out = |name: &str| root.join(name).display().to_string();
+
+        let requests = [
+            ("info", json!({ "path": obj })),
+            ("info", json!({ "path": empty })),
+            ("info", json!({ "path": bin_stl })),
+            ("info", json!({ "path": gltf })),
+            ("info", json!({ "path": truncated })),
+            ("info", json!({ "path": nrrd })),
+            ("info", json!({ "path": pts })),
+            ("info", json!({ "path": step })),
+            ("info", json!({ "path": ifc })),
+            ("info", json!({ "path": las })),
+            (
+                "info",
+                json!({ "path": root.join("missing.obj").display().to_string() }),
+            ),
+            (
+                "measure",
+                json!({ "path": obj, "kind": "distance", "points": ["1,2"] }),
+            ),
+            (
+                "measure",
+                json!({ "path": obj, "kind": "distance", "points": ["a,b,c", "0,0,0"] }),
+            ),
+            (
+                "measure",
+                json!({ "path": obj, "kind": "distance", "points": [7] }),
+            ),
+            (
+                "measure",
+                json!({ "path": obj, "kind": "volume", "units": "furlong" }),
+            ),
+            ("measure", json!({ "path": bin_stl, "kind": "area" })),
+            (
+                "convert",
+                json!({ "input": bin_stl, "output": out("a.obj") }),
+            ),
+            ("convert", json!({ "input": gltf, "output": out("a.stl") })),
+            ("convert", json!({ "input": step, "output": out("b.glb") })),
+            ("diff", json!({ "old": obj, "new": ifc })),
+            ("render", json!({ "input": nrrd, "output": out("a.png") })),
+            (
+                "render",
+                json!({ "input": obj, "output": out("b.png"), "size": "0x0" }),
+            ),
+            (
+                "render",
+                json!({ "input": pts, "output": out("c.png"), "size": "-3x2" }),
+            ),
+            (
+                "render",
+                json!({ "input": las, "output": out("d.jpg"), "view": "sideways" }),
+            ),
+            (
+                "screenshot",
+                json!({ "input": empty, "output": out("e.png") }),
+            ),
+            (
+                "annotate",
+                json!({ "path": obj, "point": "nan,0,0", "text": "x", "annotations": out("n.json") }),
+            ),
+            (
+                "annotate",
+                json!({ "path": obj, "point": "1,2", "text": "x", "annotations": out("n.json") }),
+            ),
+            ("run_job", json!({ "path": out("missing.toml") })),
+        ];
+        let mut input = String::new();
+        for (name, args) in &requests {
+            let call = json!({
+                "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                "params": { "name": name, "arguments": args },
+            });
+            input.push_str(&call.to_string());
+            input.push('\n');
+        }
+        input.push_str("{\"jsonrpc\":\"2.0\",\"id\":99,\"method\":\"ping\"}\n");
+
+        let mut out_bytes = Vec::new();
+        serve(input.as_bytes(), &mut out_bytes).unwrap();
+        let lines: Vec<&str> = std::str::from_utf8(&out_bytes).unwrap().lines().collect();
+        assert_eq!(lines.len(), requests.len() + 1, "one reply per request");
+        for (i, line) in lines[..requests.len()].iter().enumerate() {
+            let reply: Value = serde_json::from_str(line).unwrap();
+            assert!(
+                reply["result"].is_object() || reply["error"].is_object(),
+                "request {i} got no result: {line}"
+            );
+            assert!(
+                !line.contains("internal error"),
+                "request {i} made a loader panic, which the guard caught: {line}"
+            );
+        }
+        assert!(
+            lines[requests.len()].contains("\"id\":99"),
+            "the server still answers"
+        );
+        std::fs::remove_dir_all(&root).ok();
+    }
+
     #[test]
     fn an_oversized_request_gets_an_error_and_the_server_keeps_going() {
         let mut input = vec![b'x'; MAX_REQUEST_BYTES + 10];
