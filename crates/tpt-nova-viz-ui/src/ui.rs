@@ -12,6 +12,15 @@ use tpt_nova_viz_volume::{Axis, Curve, TransferFunction};
 pub const SIDEBAR_W: u32 = 220;
 /// Height of the status line under the viewport, in pixels.
 pub const STATUS_H: u32 = ROW + 2 * GAP;
+/// Height of the menu bar across the top of the window.
+pub const MENU_H: u32 = ROW + 2 * GAP;
+/// The viewer modes the menu bar offers, in order.
+pub const MENU_MODES: [(&str, ViewMode); 4] = [
+    ("Volume", ViewMode::Volume),
+    ("Points", ViewMode::Points),
+    ("Slice", ViewMode::Slice),
+    ("CAD model", ViewMode::Cad),
+];
 /// Background of the whole window behind the viewport.
 pub const CANVAS_BG: [u8; 4] = [24, 24, 30, 255];
 /// Background of the sidebar and the status line.
@@ -52,20 +61,7 @@ pub fn fill_rect(img: &mut RgbaImage, x: u32, y: u32, w: u32, h: u32, c: [u8; 4]
 /// The controls: what is shown, the settings for it, and the buttons that set the frame's
 /// requests. Returns nothing; the viewer reads the flags on the next frame.
 pub fn sidebar(ui: &mut Ui, state: &mut ViewerState) {
-    ui.label("Viewer");
-    ui.label("Show");
-    if ui.choice("Volume", state.mode == ViewMode::Volume) {
-        state.mode = ViewMode::Volume;
-    }
-    if ui.choice("Points", state.mode == ViewMode::Points) {
-        state.mode = ViewMode::Points;
-    }
-    if ui.choice("Slice", state.mode == ViewMode::Slice) {
-        state.mode = ViewMode::Slice;
-    }
-    if ui.choice("CAD model", state.mode == ViewMode::Cad) {
-        state.mode = ViewMode::Cad;
-    }
+    // The modes are on the menu bar; the sidebar holds the controls of the mode shown.
     ui.label("");
     match state.mode {
         ViewMode::Volume => {
@@ -99,6 +95,13 @@ pub fn sidebar(ui: &mut Ui, state: &mut ViewerState) {
                 }
             }
             transfer_editor(ui, &mut state.transfer);
+            note_controls(
+                ui,
+                &mut state.placing_note,
+                &mut state.note_text,
+                &mut state.volume_notes,
+                "volume",
+            );
         }
         ViewMode::Points => {
             ui.slider(
@@ -116,6 +119,13 @@ pub fn sidebar(ui: &mut Ui, state: &mut ViewerState) {
             if ui.button("Load point cloud") {
                 state.cloud_requested = true;
             }
+            note_controls(
+                ui,
+                &mut state.placing_note,
+                &mut state.note_text,
+                &mut state.cloud_notes,
+                "point cloud",
+            );
         }
         ViewMode::Cad => {
             ui.label("Drag to orbit, wheel to zoom, R resets");
@@ -157,20 +167,13 @@ pub fn sidebar(ui: &mut Ui, state: &mut ViewerState) {
             if ui.button(isolate_label) {
                 state.isolate = !state.isolate;
             }
-            // Notes are placed by clicking the model; the text is used for the next note.
-            ui.label(&format!("Notes: {}", state.notes.len()));
-            let place_label = if state.placing_note {
-                "Placing: click the model"
-            } else {
-                "Place a note"
-            };
-            if ui.button(place_label) {
-                state.placing_note = !state.placing_note;
-            }
-            ui.text_field("Note text", &mut state.note_text);
-            if ui.button("Remove last note") {
-                state.notes.pop();
-            }
+            note_controls(
+                ui,
+                &mut state.placing_note,
+                &mut state.note_text,
+                &mut state.notes,
+                "model",
+            );
             ui.label("Report file (.pdf)");
             ui.text_field("report path", &mut state.report_path);
             if ui.button("Save report (PDF)") {
@@ -306,6 +309,33 @@ pub fn shortcut_overlay(ui: &mut Ui) {
 }
 
 /// Edits the colour control points and the opacity curve of `tf`, over normalised values.
+/// The note controls for one source: the count, placing mode, the text for the next note, and
+/// renaming or removing the newest note. `what` names the thing a note is placed on.
+pub fn note_controls(
+    ui: &mut Ui,
+    placing: &mut bool,
+    text: &mut String,
+    notes: &mut Vec<crate::scene::Note>,
+    what: &str,
+) {
+    ui.label(&format!("Notes: {}", notes.len()));
+    let place_label = if *placing {
+        format!("Placing: click the {what}")
+    } else {
+        "Place a note".to_owned()
+    };
+    if ui.button(&place_label) {
+        *placing = !*placing;
+    }
+    ui.text_field("Note text", text);
+    if ui.button("Rename last note") {
+        crate::scene::rename_last(notes, text);
+    }
+    if ui.button("Remove last note") {
+        notes.pop();
+    }
+}
+
 pub fn transfer_editor(ui: &mut Ui, tf: &mut TransferFunction) {
     ui.label("Colour points: position, then R G B");
     let mut changed = false;

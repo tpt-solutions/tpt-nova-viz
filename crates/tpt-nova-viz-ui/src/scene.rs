@@ -5,7 +5,9 @@ use std::ops::RangeInclusive;
 use tpt_nova_viz_core::{Aabb, DVec3, ViewParams, VizResult};
 use tpt_nova_viz_pointcloud::{LodSettings, Octree};
 use tpt_nova_viz_soft::{Scene, ScenePoint};
-use tpt_nova_viz_volume::{Axis, RayCamera, RenderOptions, TransferFunction, Volume};
+use tpt_nova_viz_volume::{
+    lookup_table, window_level, Axis, RayCamera, RenderOptions, TransferFunction, Volume,
+};
 
 /// Most points drawn from a point cloud in one frame. Nodes beyond this are skipped.
 pub const CLOUD_POINT_BUDGET: usize = 2_000_000;
@@ -63,6 +65,17 @@ pub struct Note {
     pub at: DVec3,
 }
 
+/// Text for a note from what was typed: trimmed, at most `MAX_NOTE_CHARS` characters, and
+/// "Note" when nothing is left.
+pub fn note_text(typed: &str) -> String {
+    let t = typed.trim();
+    if t.is_empty() {
+        "Note".to_owned()
+    } else {
+        t.chars().take(crate::session::MAX_NOTE_CHARS).collect()
+    }
+}
+
 /// Values the controls write. Nothing else in the viewer holds state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewerState {
@@ -110,6 +123,10 @@ pub struct ViewerState {
     pub isolate: bool,
     /// Notes on the CAD model, oldest first.
     pub notes: Vec<Note>,
+    /// Notes on the point cloud, oldest first, in the cloud's own coordinates.
+    pub cloud_notes: Vec<Note>,
+    /// Notes on the volume, oldest first, in the unit cube the volume camera frames.
+    pub volume_notes: Vec<Note>,
     /// Whether the next click on the CAD model places a note.
     pub placing_note: bool,
     /// Text of the next note placed.
@@ -189,6 +206,8 @@ impl Default for ViewerState {
             picked_nodes: Vec::new(),
             isolate: false,
             notes: Vec::new(),
+            cloud_notes: Vec::new(),
+            volume_notes: Vec::new(),
             placing_note: false,
             note_text: "Note".into(),
             slice_axis: Axis::Axial,
@@ -217,6 +236,17 @@ impl ViewerState {
     /// Sets the point size, clamped to [`POINT_SIZE_RANGE`].
     pub fn set_point_size(&mut self, size: f32) {
         self.point_size = size.clamp(*POINT_SIZE_RANGE.start(), *POINT_SIZE_RANGE.end());
+    }
+}
+
+/// Gives the newest note in `notes` the text that was typed. Returns false when there is no note.
+pub fn rename_last(notes: &mut [Note], typed: &str) -> bool {
+    match notes.last_mut() {
+        Some(last) => {
+            last.text = note_text(typed);
+            true
+        }
+        None => false,
     }
 }
 
@@ -422,6 +452,74 @@ pub fn volume_camera() -> RayCamera {
     }
 }
 
+/// The camera's right, up and forward axes, and the tangent of half its field of view, as the
+/// raycaster builds them.
+fn camera_axes(camera: &RayCamera) -> (DVec3, DVec3, DVec3, f64) {
+    let forward = (camera.target - camera.eye).normalize();
+    let right = forward.cross(camera.up).normalize();
+    let up = right.cross(forward);
+    (forward, right, up, (camera.fov_y * 0.5).tan())
+}
+
+/// The pixel where the volume camera draws `p`, counted from the top left corner of a `width` by
+/// `height` viewport. None when `p` is behind the eye.
+pub fn project_volume(camera: &RayCamera, width: u32, height: u32, p: DVec3) -> Option<[f32; 2]> {
+    let (forward, right, up, tan_half) = camera_axes(camera);
+    let rel = p - camera.eye;
+    let depth = rel.dot(forward);
+    if depth <= 0.0 {
+        return None;
+    }
+    let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
+    let aspect = w / h;
+    let u = rel.dot(right) / (depth * tan_half * aspect);
+    let v = rel.dot(up) / (depth * tan_half);
+    Some([((u + 1.0) * 0.5 * w) as f32, ((1.0 - v) * 0.5 * h) as f32])
+}
+
+/// The first point along the ray through the pixel `(x, y)` where the volume is opaque enough to
+/// see: the nearest voxel's opacity, after window, level and transfer function, is at least a half.
+/// `spacing` is the voxel size the volume is drawn with. None when the ray misses the volume.
+#[allow(clippy::too_many_arguments)]
+pub fn volume_pick(
+    volume: &Volume,
+    spacing: DVec3,
+    tf: &TransferFunction,
+    window: f32,
+    level: f32,
+    camera: &RayCamera,
+    (width, height): (u32, u32),
+    (x, y): (f64, f64),
+) -> Option<DVec3> {
+    let (forward, right, up, tan_half) = camera_axes(camera);
+    let (w, h) = (f64::from(width.max(1)), f64::from(height.max(1)));
+    let u = x / w * 2.0 - 1.0;
+    let v = 1.0 - y / h * 2.0;
+    let dir = (forward + right * (u * tan_half * w / h) + up * (v * tan_half)).normalize();
+    let lut = lookup_table(tf);
+    let last = (lut.len() - 1) as f32;
+    const STEP: f64 = 1.0 / 512.0;
+    const FAR: f64 = 4.0;
+    let steps = (FAR / STEP) as usize;
+    for i in 0..steps {
+        let p = camera.eye + dir * (i as f64 * STEP);
+        let cell = (p / spacing).floor();
+        if cell.min_element() < 0.0 {
+            continue;
+        }
+        let [ci, cj, ck] = [cell.x as usize, cell.y as usize, cell.z as usize];
+        if ci >= volume.dims[0] || cj >= volume.dims[1] || ck >= volume.dims[2] {
+            continue;
+        }
+        let t = window_level(volume.get(ci, cj, ck), window, level);
+        let index = (t.clamp(0.0, 1.0) * last).round() as usize;
+        if lut[index][3] >= 0.5 {
+            return Some(p);
+        }
+    }
+    None
+}
+
 /// Render settings for the volume, from the window and level controls.
 pub fn volume_options(state: &ViewerState) -> RenderOptions {
     RenderOptions {
@@ -438,6 +536,82 @@ mod tests {
     use super::*;
     use std::sync::Arc;
     use tpt_nova_viz_soft::SoftRenderer;
+
+    #[test]
+    fn note_text_is_trimmed_capped_and_never_empty() {
+        assert_eq!(note_text("  thin wall  "), "thin wall");
+        assert_eq!(note_text("   "), "Note");
+        let long = "x".repeat(crate::session::MAX_NOTE_CHARS + 50);
+        assert_eq!(
+            note_text(&long).chars().count(),
+            crate::session::MAX_NOTE_CHARS
+        );
+    }
+
+    #[test]
+    fn a_volume_note_is_where_the_ray_meets_the_material_and_projects_back_to_the_pixel() {
+        // A solid block of full-value voxels fills the unit cube, so every ray through the middle
+        // of the view meets it.
+        let n = 16usize;
+        let spacing = DVec3::splat(1.0 / n as f64);
+        let volume = Volume::new([n, n, n], spacing, vec![1.0; n * n * n]).unwrap();
+        let tf = TransferFunction::default();
+        let camera = volume_camera();
+        let (w, h) = (200u32, 160u32);
+        let hit = volume_pick(
+            &volume,
+            spacing,
+            &tf,
+            1.0,
+            0.5,
+            &camera,
+            (w, h),
+            (100.0, 80.0),
+        )
+        .expect("the block is under the pointer");
+        assert!(
+            hit.min_element() >= 0.0 && hit.max_element() <= 1.0 + 1e-9,
+            "the hit is in the unit cube: {hit:?}"
+        );
+        let px = project_volume(&camera, w, h, hit).expect("the hit is in front of the eye");
+        assert!(
+            (px[0] - 100.0).abs() <= 1.0 && (px[1] - 80.0).abs() <= 1.0,
+            "projects back to the pixel: {px:?}"
+        );
+        let empty = Volume::new([n, n, n], spacing, vec![0.0; n * n * n]).unwrap();
+        assert!(
+            volume_pick(
+                &empty,
+                spacing,
+                &tf,
+                1.0,
+                0.5,
+                &camera,
+                (w, h),
+                (100.0, 80.0)
+            )
+            .is_none(),
+            "a clear volume has nothing to hit"
+        );
+    }
+
+    #[test]
+    fn renaming_the_last_note_changes_only_that_note() {
+        let mut notes: Vec<Note> = Vec::new();
+        assert!(!rename_last(&mut notes, "x"), "no note to rename");
+        notes.push(Note {
+            text: "first".into(),
+            at: DVec3::ZERO,
+        });
+        notes.push(Note {
+            text: "second".into(),
+            at: DVec3::ZERO,
+        });
+        assert!(rename_last(&mut notes, "  renamed "));
+        assert_eq!(notes[0].text, "first");
+        assert_eq!(notes[1].text, "renamed");
+        assert_eq!(notes[1].at, DVec3::ZERO, "position is kept");
+    }
 
     #[test]
     fn slice_clicks_map_to_voxel_centres_with_the_image_flipped() {

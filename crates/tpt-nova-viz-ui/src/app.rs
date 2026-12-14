@@ -16,11 +16,12 @@ use crate::scene::{
     ViewMode, ViewerState, CLOUD_POINT_BUDGET,
 };
 use crate::session::{
-    read_session, session_path, write_session, Session, SessionNote, MAX_NOTE_CHARS,
+    read_session, session_path, write_session, Session, SessionNote, SessionTransfer,
     SESSION_VERSION,
 };
 use crate::ui::{
-    fill_rect, shortcut_overlay, sidebar, status_bar, CANVAS_BG, PANEL_BG, SIDEBAR_W, STATUS_H,
+    fill_rect, shortcut_overlay, sidebar, status_bar, CANVAS_BG, MENU_H, MENU_MODES, PANEL_BG,
+    SIDEBAR_W, STATUS_H,
 };
 use std::collections::hash_map::DefaultHasher;
 use std::error::Error;
@@ -30,12 +31,12 @@ use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
 use tpt_nova_viz_cad::{plane_segments, CadModel};
-use tpt_nova_viz_core::{Aabb, DVec3, RgbaImage, VizResult};
+use tpt_nova_viz_core::{Aabb, DVec3, RgbaImage, ViewParams, VizResult};
 use tpt_nova_viz_export::{write_image, ExportHandle};
 use tpt_nova_viz_gui::{draw_text, open_file, open_folder, Input, Ui, UiState, GAP, GLYPH, ROW};
 use tpt_nova_viz_measure::{Measurement, MeasurementHistory, MeasurementKind, MeasurementUnit};
 use tpt_nova_viz_pointcloud::Octree;
-use tpt_nova_viz_soft::{composite_premultiplied_over, SoftRenderer};
+use tpt_nova_viz_soft::{composite_premultiplied_over, ScenePoint, SoftRenderer};
 use tpt_nova_viz_volume::{render_slice, Axis, TransferFunction, Volume};
 use tpt_window::{
     new_event_loop, ElementState, EventQueue, EventSink, ImeEvent, ImeText, KeyCode, LogicalSize,
@@ -135,6 +136,20 @@ fn take_pick(slot: &mut Option<Receiver<Option<PathBuf>>>) -> Option<Option<Path
 /// isolating (they only change the copy then).
 type CadDisplayKey = ([u32; 6], Vec<usize>);
 
+/// Where each mode button of the menu bar is drawn: its label, mode, left edge and width.
+fn menu_layout() -> Vec<(&'static str, ViewMode, u32, u32)> {
+    let mut x = PAD;
+    MENU_MODES
+        .iter()
+        .map(|&(label, mode)| {
+            let width = label.chars().count() as u32 * GLYPH + 2 * PAD;
+            let item = (label, mode, x, width);
+            x += width + GAP;
+            item
+        })
+        .collect()
+}
+
 /// Sets a pixel when it is inside the image, and does nothing when it is not.
 fn put_clipped(img: &mut RgbaImage, x: i64, y: i64, c: [u8; 4]) {
     if x >= 0 && y >= 0 && (x as u32) < img.width && (y as u32) < img.height {
@@ -150,6 +165,106 @@ fn notes_hash(notes: &[crate::scene::Note]) -> u64 {
         n.at.to_array().map(f64::to_bits).hash(&mut h);
     }
     h.finish()
+}
+
+/// How close, in pixels, the pointer must be to a drawn point for a note to be placed on it.
+const CLOUD_PICK_PX: f32 = 10.0;
+
+/// Draws each note: a marker at its point, and its number and text beside it. `project` gives the
+/// pixel of a point, or `None` when it is not drawn.
+fn draw_note_markers(
+    img: &mut RgbaImage,
+    notes: &[crate::scene::Note],
+    project: impl Fn(DVec3) -> Option<[f32; 2]>,
+) {
+    const MARK: [u8; 4] = [255, 190, 60, 255];
+    const TEXT: [u8; 4] = [230, 230, 230, 255];
+    for (i, note) in notes.iter().enumerate() {
+        let Some([x, y]) = project(note.at) else {
+            continue;
+        };
+        let (x, y) = (x.round() as i64, y.round() as i64);
+        for dy in -2..=2 {
+            for dx in -2..=2 {
+                put_clipped(img, x + dx, y + dy, MARK);
+            }
+        }
+        let label = format!("{}: {}", i + 1, note.text);
+        let (bx, by) = (x + 6, y - i64::from(ROW / 2));
+        let width = label.chars().count() as u32 * GLYPH + 6;
+        for yy in 0..i64::from(ROW) {
+            for xx in 0..i64::from(width) {
+                put_clipped(img, bx + xx, by + yy, PANEL_BG);
+            }
+        }
+        let (tx, ty) = (bx + 3, by + i64::from((ROW - GLYPH) / 2));
+        if tx >= 0 && ty >= 0 {
+            draw_text(img, tx as u32, ty as u32, &label, TEXT);
+        }
+    }
+}
+
+/// The pixel where `p` is drawn by `view`, counted from the top left corner. `p` is in the
+/// coordinates the view is centred on. None when `p` is behind the eye.
+fn project_view(view: &ViewParams, width: u32, height: u32, p: DVec3) -> Option<[f32; 2]> {
+    let clip = view.view_proj * p.extend(1.0);
+    if clip.w <= 0.0 {
+        return None;
+    }
+    let ndc = clip.truncate() / clip.w;
+    let x = (ndc.x * 0.5 + 0.5) * f64::from(width);
+    let y = (1.0 - (ndc.y * 0.5 + 0.5)) * f64::from(height);
+    Some([x as f32, y as f32])
+}
+
+/// The point, in the cloud's coordinates, of the drawn point nearest the pixel `(x, y)`, when it
+/// is within `CLOUD_PICK_PX`. `points` are relative to `center`, as `cloud_scene` draws them.
+fn nearest_drawn_point(
+    points: &[ScenePoint],
+    view: &ViewParams,
+    center: DVec3,
+    width: u32,
+    height: u32,
+    x: f32,
+    y: f32,
+) -> Option<DVec3> {
+    let mut best: Option<(f32, DVec3)> = None;
+    for sp in points {
+        let Some([sx, sy]) = project_view(view, width, height, sp.position) else {
+            continue;
+        };
+        let d = (sx - x).hypot(sy - y);
+        let closer = match best {
+            Some((bd, _)) => d < bd,
+            None => true,
+        };
+        if d <= CLOUD_PICK_PX && closer {
+            best = Some((d, sp.position + center));
+        }
+    }
+    best.map(|(_, at)| at)
+}
+
+/// Notes as they are saved in a session file.
+fn session_notes(notes: &[crate::scene::Note]) -> Vec<SessionNote> {
+    notes
+        .iter()
+        .map(|n| SessionNote {
+            text: n.text.clone(),
+            at: n.at.to_array(),
+        })
+        .collect()
+}
+
+/// Notes as they are read from a session file.
+fn scene_notes(notes: &[SessionNote]) -> Vec<crate::scene::Note> {
+    notes
+        .iter()
+        .map(|n| crate::scene::Note {
+            text: n.text.clone(),
+            at: DVec3::from_array(n.at),
+        })
+        .collect()
 }
 
 fn cad_display_key(state: &ViewerState) -> CadDisplayKey {
@@ -421,14 +536,12 @@ impl Viewer {
         };
         self.history.entries = session.measurements.clone();
         self.history.undone.clear();
-        self.state.notes = session
-            .notes
-            .iter()
-            .map(|n| crate::scene::Note {
-                text: n.text.clone(),
-                at: DVec3::from_array(n.at),
-            })
-            .collect();
+        self.state.notes = scene_notes(&session.notes);
+        self.state.cloud_notes = scene_notes(&session.cloud_notes);
+        self.state.volume_notes = scene_notes(&session.volume_notes);
+        if let Some(transfer) = &session.transfer {
+            self.state.transfer = transfer.to_function();
+        }
         self.session_mode = Some(mode);
         self.open_path(source);
     }
@@ -453,15 +566,10 @@ impl Viewer {
             pan_x: self.orbit.pan[0],
             pan_y: self.orbit.pan[1],
             measurements: self.history.entries.clone(),
-            notes: self
-                .state
-                .notes
-                .iter()
-                .map(|n| SessionNote {
-                    text: n.text.clone(),
-                    at: n.at.to_array(),
-                })
-                .collect(),
+            notes: session_notes(&self.state.notes),
+            cloud_notes: session_notes(&self.state.cloud_notes),
+            volume_notes: session_notes(&self.state.volume_notes),
+            transfer: Some(SessionTransfer::from_function(&self.state.transfer)),
         };
         let path = session_path(&source);
         self.state.status = match write_session(&path, &session) {
@@ -510,6 +618,13 @@ impl Viewer {
     /// Orbits and zooms the CAD view from the pointer. A drag that starts in the viewport turns
     /// the model, and the wheel zooms while the pointer is over the viewport.
     fn update_orbit(&mut self, vw: u32, vh: u32) {
+        // Placing a note on the point cloud or the volume needs only the click: those views do not
+        // orbit.
+        if self.state.placing_note && matches!(self.state.mode, ViewMode::Points | ViewMode::Volume)
+        {
+            self.update_note_click(vw, vh);
+            return;
+        }
         if self.state.mode != ViewMode::Cad {
             self.drag_from = None;
             self.press_at = None;
@@ -656,12 +771,7 @@ impl Viewer {
         let y = f64::from(p[1]);
         match pick_point(&model, self.orbit, vw, vh, x, y) {
             Some(at) => {
-                let typed = self.state.note_text.trim();
-                let text = if typed.is_empty() {
-                    "Note".to_owned()
-                } else {
-                    typed.chars().take(MAX_NOTE_CHARS).collect()
-                };
+                let text = crate::scene::note_text(&self.state.note_text);
                 self.state.notes.push(crate::scene::Note { text, at });
                 self.state.placing_note = false;
                 self.state.status = format!("Added note {}", self.state.notes.len());
@@ -672,33 +782,98 @@ impl Viewer {
         }
     }
 
-    /// Draws each note over the model: a marker at its point, and its number and text beside it.
-    fn draw_notes(&self, img: &mut RgbaImage, model: &CadModel, vw: u32, vh: u32) {
-        const MARK: [u8; 4] = [255, 190, 60, 255];
-        const TEXT: [u8; 4] = [230, 230, 230, 255];
-        for (i, note) in self.state.notes.iter().enumerate() {
-            let Some([x, y]) = project_point(model, self.orbit, vw, vh, note.at) else {
-                continue;
-            };
-            let (x, y) = (x.round() as i64, y.round() as i64);
-            for dy in -2..=2 {
-                for dx in -2..=2 {
-                    put_clipped(img, x + dx, y + dy, MARK);
+    /// Places a note on a click in the viewport, for the point cloud or the volume. A press and a
+    /// release close together is a click; a drag is not.
+    fn update_note_click(&mut self, vw: u32, vh: u32) {
+        let p = self.input.pos;
+        let in_view = p[0] >= SIDEBAR_W as f32
+            && p[0] < (SIDEBAR_W + vw) as f32
+            && p[1] >= 0.0
+            && p[1] < vh as f32;
+        if self.input.pressed {
+            self.press_at = in_view.then_some(p);
+        }
+        if self.input.released {
+            if let Some(from) = self.press_at.take() {
+                if (p[0] - from[0]).hypot(p[1] - from[1]) < PICK_SLOP_PX {
+                    match self.state.mode {
+                        ViewMode::Volume => self.place_volume_note_at_pointer(vw, vh),
+                        _ => self.place_cloud_note_at_pointer(vw, vh),
+                    }
                 }
-            }
-            let label = format!("{}: {}", i + 1, note.text);
-            let (bx, by) = (x + 6, y - i64::from(ROW / 2));
-            let width = label.chars().count() as u32 * GLYPH + 6;
-            for yy in 0..i64::from(ROW) {
-                for xx in 0..i64::from(width) {
-                    put_clipped(img, bx + xx, by + yy, PANEL_BG);
-                }
-            }
-            let (tx, ty) = (bx + 3, by + i64::from((ROW - GLYPH) / 2));
-            if tx >= 0 && ty >= 0 {
-                draw_text(img, tx as u32, ty as u32, &label, TEXT);
             }
         }
+    }
+
+    /// Places a note on the volume where the ray through the pointer first meets opaque material.
+    /// The note is kept in the unit cube the volume camera frames, so it stays put as the window
+    /// and level change.
+    fn place_volume_note_at_pointer(&mut self, vw: u32, vh: u32) {
+        let p = self.input.pos;
+        let x = f64::from(p[0] - SIDEBAR_W as f32);
+        let y = f64::from(p[1]);
+        let spacing = crate::scene::render_spacing(&self.volume_cpu);
+        let hit = crate::scene::volume_pick(
+            &self.volume_cpu,
+            spacing,
+            &self.state.transfer,
+            self.state.window,
+            self.state.level,
+            &crate::scene::volume_camera(),
+            (vw, vh),
+            (x, y),
+        );
+        match hit {
+            Some(at) => {
+                let text = crate::scene::note_text(&self.state.note_text);
+                self.state
+                    .volume_notes
+                    .push(crate::scene::Note { text, at });
+                self.state.placing_note = false;
+                self.state.status = format!("Added note {}", self.state.volume_notes.len());
+            }
+            None => {
+                self.state.status = "No visible volume under the pointer to place a note on".into();
+            }
+        }
+    }
+
+    /// Places a note on the point cloud at the drawn point nearest the pointer. The note keeps the
+    /// cloud's own coordinates, so it stays on the same point when the view moves.
+    fn place_cloud_note_at_pointer(&mut self, vw: u32, vh: u32) {
+        let Some((octree, bounds)) = self.cloud.clone() else {
+            self.state.status = "Open a point cloud to place a note".into();
+            return;
+        };
+        let center = bounds.center();
+        let view = camera_for_bounds(&bounds, vw, vh);
+        let (scene, _) = cloud_scene(
+            &octree,
+            &view,
+            center,
+            self.state.point_size,
+            CLOUD_POINT_BUDGET,
+        );
+        let p = self.input.pos;
+        let x = p[0] - SIDEBAR_W as f32;
+        match nearest_drawn_point(&scene.points, &view, center, vw, vh, x, p[1]) {
+            Some(at) => {
+                let text = crate::scene::note_text(&self.state.note_text);
+                self.state.cloud_notes.push(crate::scene::Note { text, at });
+                self.state.placing_note = false;
+                self.state.status = format!("Added note {}", self.state.cloud_notes.len());
+            }
+            None => {
+                self.state.status = "No point under the pointer to place a note on".into();
+            }
+        }
+    }
+
+    /// Draws the CAD notes over the model.
+    fn draw_notes(&self, img: &mut RgbaImage, model: &CadModel, vw: u32, vh: u32) {
+        draw_note_markers(img, &self.state.notes, |at| {
+            project_point(model, self.orbit, vw, vh, at)
+        });
     }
 
     /// Draws the CAD model from the orbit camera, over the canvas colour. With no model it shows
@@ -716,7 +891,9 @@ impl Viewer {
     fn on_event(&mut self, event: &WindowEvent) {
         match event {
             WindowEvent::CursorMoved { position, .. } => {
-                self.input.pos = logical_pos([position.x as f32, position.y as f32], self.scale);
+                // The body is laid out below the menu bar, so its pointer is moved up by the bar.
+                let p = logical_pos([position.x as f32, position.y as f32], self.scale);
+                self.input.pos = [p[0], p[1] - MENU_H as f32];
             }
             WindowEvent::MouseInput { state, button } => match (button, state) {
                 (MouseButton::Left, ElementState::Pressed) => {
@@ -789,8 +966,10 @@ impl Viewer {
         let (pw, ph) = (size.width.max(1), size.height.max(1));
         self.scale = window_scale(window);
         let (w, h) = (logical_size(pw, self.scale), logical_size(ph, self.scale));
+        // The body (viewport, sidebar and status bar) is laid out below the menu bar.
+        let body_h = h.saturating_sub(MENU_H).max(1);
         let vw = w.saturating_sub(SIDEBAR_W).max(1);
-        let vh = h.saturating_sub(STATUS_H).max(1);
+        let vh = body_h.saturating_sub(STATUS_H).max(1);
         self.viewport_px = (vw, vh);
 
         self.update_browse();
@@ -806,18 +985,26 @@ impl Viewer {
         self.process_measure();
         self.update_report();
 
-        let mut canvas = RgbaImage::new(w, h);
-        fill_rect(&mut canvas, 0, 0, w, h, CANVAS_BG);
-        self.draw_viewport(&mut canvas, vw, vh);
-        self.draw_sidebar(&mut canvas, h);
-        fill_rect(&mut canvas, SIDEBAR_W, h - STATUS_H, vw, STATUS_H, PANEL_BG);
+        // The body is drawn first, from the top of its own area.
+        let mut body = RgbaImage::new(w, body_h);
+        fill_rect(&mut body, 0, 0, w, body_h, CANVAS_BG);
+        self.draw_viewport(&mut body, vw, vh);
+        self.draw_sidebar(&mut body, body_h);
+        fill_rect(
+            &mut body,
+            SIDEBAR_W,
+            body_h - STATUS_H,
+            vw,
+            STATUS_H,
+            PANEL_BG,
+        );
         {
             let input = self.pointer_input(false, [0.0, 0.0]);
             let mut ui = Ui::new(
-                &mut canvas,
+                &mut body,
                 input,
                 &mut self.ui_state,
-                [SIDEBAR_W + PAD, h - STATUS_H + GAP],
+                [SIDEBAR_W + PAD, body_h - STATUS_H + GAP],
                 vw.saturating_sub(2 * PAD),
             );
             status_bar(&mut ui, &self.state);
@@ -826,10 +1013,10 @@ impl Viewer {
             let (x, y) = (SIDEBAR_W + 16, 16);
             let rows = crate::ui::SHORTCUTS.len() as u32;
             let box_h = rows * (ROW + GAP) + 2 * PAD;
-            fill_rect(&mut canvas, x, y, 420, box_h, PANEL_BG);
+            fill_rect(&mut body, x, y, 420, box_h, PANEL_BG);
             let input = self.pointer_input(false, [0.0, 0.0]);
             let mut ui = Ui::new(
-                &mut canvas,
+                &mut body,
                 input,
                 &mut self.ui_state,
                 [x + PAD, y + PAD],
@@ -837,6 +1024,13 @@ impl Viewer {
             );
             shortcut_overlay(&mut ui);
         }
+        // The window: the menu bar on top, the body under it.
+        let mut canvas = RgbaImage::new(w, h);
+        fill_rect(&mut canvas, 0, 0, w, MENU_H.min(h), PANEL_BG);
+        let start = (MENU_H.min(h) as usize) * w as usize * 4;
+        let n = body.pixels.len().min(canvas.pixels.len() - start);
+        canvas.pixels[start..start + n].copy_from_slice(&body.pixels[..n]);
+        self.draw_menu(&mut canvas, w);
         self.slice_pointer();
         // The screenshot is the window as presented, so it is taken from the scaled frame.
         let frame = to_physical(canvas, pw, ph);
@@ -851,6 +1045,25 @@ impl Viewer {
         tpt_nova_viz_window::present(window, &frame).map_err(|e| e.to_string())?;
         self.end_frame_input();
         Ok(())
+    }
+
+    /// Draws the menu bar's mode choices in the top rows of `canvas`, and switches the mode when
+    /// one is clicked. The pointer is in body coordinates, so it is moved back into the bar.
+    fn draw_menu(&mut self, canvas: &mut RgbaImage, w: u32) {
+        let p = self.input.pos;
+        let inside = p[0] >= 0.0 && p[0] < w as f32 && p[1] >= -(MENU_H as f32) && p[1] < 0.0;
+        let mut clicked = None;
+        for (label, mode, x, width) in menu_layout() {
+            let input = self.pointer_input(inside, [0.0, -(MENU_H as f32)]);
+            let selected = self.state.mode == mode;
+            let mut ui = Ui::new(canvas, input, &mut self.ui_state, [x, GAP], width);
+            if ui.choice(label, selected) {
+                clicked = Some(mode);
+            }
+        }
+        if let Some(mode) = clicked {
+            self.state.mode = mode;
+        }
     }
 
     /// The input the widgets see this frame. `inside` is false when the pointer is over another
@@ -1037,10 +1250,11 @@ impl Viewer {
             } else {
                 ([0; 6], Vec::new())
             },
-            notes: if state.mode == ViewMode::Cad {
-                notes_hash(&state.notes)
-            } else {
-                0
+            notes: match state.mode {
+                ViewMode::Cad => notes_hash(&state.notes),
+                ViewMode::Points => notes_hash(&state.cloud_notes),
+                ViewMode::Volume => notes_hash(&state.volume_notes),
+                _ => 0,
             },
             cad_gen: if state.mode == ViewMode::Cad {
                 self.cad_gen
@@ -1076,6 +1290,10 @@ impl Viewer {
                 let mut base = RgbaImage::new(vw, vh);
                 fill_rect(&mut base, 0, 0, vw, vh, CANVAS_BG);
                 composite_premultiplied_over(&mut base, &volume)?;
+                let camera = crate::scene::volume_camera();
+                draw_note_markers(&mut base, &self.state.volume_notes, |at| {
+                    crate::scene::project_volume(&camera, vw, vh, at)
+                });
                 Ok(base)
             }
             ViewMode::Points => match &self.cloud {
@@ -1089,7 +1307,14 @@ impl Viewer {
                         CLOUD_POINT_BUDGET,
                     );
                     self.state.cloud_stats = Some(stats);
-                    SoftRenderer::new().render(&scene, &view, vw, vh)
+                    let mut img = SoftRenderer::new().render(&scene, &view, vw, vh)?;
+                    let center = bounds.center();
+                    // The cloud's notes are in its own coordinates; the scene is drawn relative to
+                    // the centre, so the notes are too.
+                    draw_note_markers(&mut img, &self.state.cloud_notes, |at| {
+                        project_view(&view, vw, vh, at - center)
+                    });
+                    Ok(img)
                 }
                 None => {
                     self.state.cloud_stats = None;
@@ -1180,6 +1405,11 @@ impl Viewer {
                 self.state.status = format!("Loaded {} points", octree.points().len());
                 self.cloud = Some((Arc::new(octree), bounds));
                 self.cloud_gen += 1;
+                // A cloud opened by hand starts without notes. A session keeps its notes.
+                if self.session_mode.is_none() {
+                    self.state.cloud_notes.clear();
+                    self.state.placing_note = false;
+                }
                 self.state.mode = self.session_mode.take().unwrap_or(ViewMode::Points);
             }
             Err(err) => self.state.status = format!("Point cloud load failed: {err}"),
@@ -1352,6 +1582,11 @@ impl Viewer {
                 let [nx, ny, nz] = volume.dims;
                 self.volume_cpu = Arc::new(volume);
                 self.volume_gen += 1;
+                // A volume opened by hand starts without notes. A session keeps its notes.
+                if self.session_mode.is_none() {
+                    self.state.volume_notes.clear();
+                    self.state.placing_note = false;
+                }
                 self.state.mode = self.session_mode.take().unwrap_or(ViewMode::Volume);
                 // The slice image was drawn from the old volume.
                 self.slice_key = None;
@@ -1745,6 +1980,9 @@ mod tests {
             pan_y: 0.0,
             measurements: Vec::new(),
             notes: Vec::new(),
+            cloud_notes: Vec::new(),
+            volume_notes: Vec::new(),
+            transfer: None,
         };
         write_session(&looping, &session).unwrap();
         let mut viewer = Viewer::new(phantom().unwrap());
@@ -1909,6 +2147,34 @@ mod notes_tests {
     use super::*;
 
     #[test]
+    fn a_cloud_note_is_on_the_drawn_point_nearest_the_pointer_in_cloud_coordinates() {
+        // A cloud centred on (100, 100, 100). Its scene points are relative to that centre.
+        let bounds = Aabb::from_points([
+            DVec3::new(99.0, 99.0, 99.0),
+            DVec3::new(101.0, 101.0, 101.0),
+        ]);
+        let center = bounds.center();
+        let view = camera_for_bounds(&bounds, 200, 200);
+        let target = DVec3::new(0.5, 0.25, 0.0);
+        let point = |position| ScenePoint {
+            position,
+            color: [255, 255, 255, 255],
+            size: 2.0,
+        };
+        let points = [point(target), point(DVec3::new(-0.9, 0.0, 0.0))];
+        let px = project_view(&view, 200, 200, target).expect("the point is in front of the eye");
+        let at = nearest_drawn_point(&points, &view, center, 200, 200, px[0], px[1])
+            .expect("a point under the pointer");
+        assert!((at - (target + center)).length() < 1e-9, "got {at:?}");
+        let away =
+            nearest_drawn_point(&points, &view, center, 200, 200, px[0] + 60.0, px[1] + 60.0);
+        assert!(
+            away.is_none(),
+            "no point within {CLOUD_PICK_PX} px is no note"
+        );
+    }
+
+    #[test]
     fn a_note_is_placed_on_the_part_under_the_pointer_and_drawn_there() {
         let mut viewer = Viewer::new(phantom().unwrap());
         viewer.cad = Some(Arc::new(
@@ -1961,5 +2227,45 @@ mod notes_tests {
             viewer.state.placing_note,
             "placing stays on until a note can be placed"
         );
+    }
+}
+
+#[cfg(test)]
+mod menu_tests {
+    use super::*;
+
+    #[test]
+    fn the_menu_bar_lays_out_the_modes_side_by_side_inside_the_bar() {
+        let items = menu_layout();
+        assert_eq!(items.len(), MENU_MODES.len());
+        for pair in items.windows(2) {
+            assert!(pair[0].2 + pair[0].3 < pair[1].2, "buttons do not overlap");
+        }
+        let last = items.last().unwrap();
+        assert!(
+            last.2 + last.3 < 1024,
+            "the four modes fit a 1024 pixel window"
+        );
+    }
+
+    #[test]
+    fn a_click_on_a_mode_button_switches_the_mode() {
+        let mut viewer = Viewer::new(phantom().unwrap());
+        assert_eq!(viewer.state.mode, ViewMode::Volume);
+        let (_, mode, x, width) = menu_layout()[1];
+        assert_eq!(mode, ViewMode::Points);
+        // The pointer is in body coordinates: a point in the bar is above the body, at a
+        // negative y.
+        viewer.input.pos = [(x + width / 2) as f32, -(MENU_H as f32) / 2.0];
+        let mut canvas = RgbaImage::new(1024, MENU_H);
+        // A choice switches on release, after the press that starts it.
+        viewer.input.pressed = true;
+        viewer.input.down = true;
+        viewer.draw_menu(&mut canvas, 1024);
+        viewer.input.pressed = false;
+        viewer.input.down = false;
+        viewer.input.released = true;
+        viewer.draw_menu(&mut canvas, 1024);
+        assert_eq!(viewer.state.mode, ViewMode::Points);
     }
 }

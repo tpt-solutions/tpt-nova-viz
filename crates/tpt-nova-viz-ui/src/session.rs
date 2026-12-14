@@ -5,7 +5,9 @@
 use crate::open::SESSION_SUFFIX;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+use tpt_nova_viz_core::Color;
 use tpt_nova_viz_measure::HistoryEntry;
+use tpt_nova_viz_volume::{Curve, TransferControlPoint, TransferFunction};
 
 /// The session format this build writes and reads.
 pub const SESSION_VERSION: u32 = 1;
@@ -23,6 +25,51 @@ pub const MAX_NOTE_CHARS: usize = 200;
 pub struct SessionNote {
     pub text: String,
     pub at: [f64; 3],
+}
+
+/// Most control points, and most opacity points, a saved transfer function may hold.
+pub const MAX_TRANSFER_POINTS: usize = 64;
+
+/// The volume's transfer function: colour stops as `[value, r, g, b]` and opacity points as
+/// `[x, opacity]`, all in `0..=1`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionTransfer {
+    pub colors: Vec<[f32; 4]>,
+    pub opacity: Vec<[f32; 2]>,
+}
+
+impl SessionTransfer {
+    /// The saved form of a transfer function. Opacity is kept as the curve's points.
+    pub fn from_function(tf: &TransferFunction) -> Self {
+        Self {
+            colors: tf
+                .control_points
+                .iter()
+                .map(|p| [p.value, p.color.r, p.color.g, p.color.b])
+                .collect(),
+            opacity: tf
+                .opacity_curve
+                .points()
+                .iter()
+                .map(|&(x, y)| [x, y])
+                .collect(),
+        }
+    }
+
+    /// The transfer function this saves. Callers check the file with [`validate`] first.
+    pub fn to_function(&self) -> TransferFunction {
+        TransferFunction {
+            control_points: self
+                .colors
+                .iter()
+                .map(|c| TransferControlPoint {
+                    value: c[0],
+                    color: Color::rgb(c[1], c[2], c[3]),
+                })
+                .collect(),
+            opacity_curve: Curve::new(self.opacity.iter().map(|o| (o[0], o[1])).collect()),
+        }
+    }
 }
 
 /// The view settings and the source they apply to. Modes and kinds are stored as words, so the
@@ -54,6 +101,16 @@ pub struct Session {
     /// Notes placed on the CAD model, oldest first. A session saved before notes existed has none.
     #[serde(default)]
     pub notes: Vec<SessionNote>,
+    /// Notes placed on the point cloud, in the cloud's coordinates. Older files have none.
+    #[serde(default)]
+    pub cloud_notes: Vec<SessionNote>,
+    /// Notes placed on the volume, in the unit cube the volume camera frames. Older files have none.
+    #[serde(default)]
+    pub volume_notes: Vec<SessionNote>,
+    /// The volume's transfer function. A session saved before it was kept has none, and the
+    /// default one is used.
+    #[serde(default)]
+    pub transfer: Option<SessionTransfer>,
 }
 
 /// The file a session for `source` is saved to: the source's name with `.nviz.json` appended,
@@ -116,16 +173,39 @@ pub fn validate(s: &Session) -> Result<(), String> {
             ));
         }
     }
-    if s.notes.len() > MAX_SESSION_NOTES {
+    let note_lists = [&s.notes, &s.cloud_notes, &s.volume_notes];
+    if note_lists.iter().any(|list| list.len() > MAX_SESSION_NOTES) {
         return Err(format!("session has more than {MAX_SESSION_NOTES} notes"));
     }
-    for n in &s.notes {
+    for n in note_lists.iter().flat_map(|list| list.iter()) {
         if n.at.iter().any(|v| !v.is_finite()) {
             return Err("a note position is not finite".into());
         }
         if n.text.chars().count() > MAX_NOTE_CHARS {
             return Err(format!("a note is longer than {MAX_NOTE_CHARS} characters"));
         }
+    }
+    if let Some(t) = &s.transfer {
+        validate_transfer(t)?;
+    }
+    Ok(())
+}
+
+/// Checks a saved transfer function: enough points, at most the limit, and every number in `0..=1`.
+fn validate_transfer(t: &SessionTransfer) -> Result<(), String> {
+    if t.colors.len() < 2 || t.colors.len() > MAX_TRANSFER_POINTS {
+        return Err(format!(
+            "transfer function needs 2 to {MAX_TRANSFER_POINTS} colour points"
+        ));
+    }
+    if t.opacity.len() < 2 || t.opacity.len() > MAX_TRANSFER_POINTS {
+        return Err(format!(
+            "transfer function needs 2 to {MAX_TRANSFER_POINTS} opacity points"
+        ));
+    }
+    let in_range = |v: &f32| v.is_finite() && (0.0..=1.0).contains(v);
+    if !t.colors.iter().flatten().all(in_range) || !t.opacity.iter().flatten().all(in_range) {
+        return Err("transfer function has a number outside 0 to 1".into());
     }
     Ok(())
 }
@@ -176,7 +256,47 @@ mod tests {
             pan_y: 0.0,
             measurements: Vec::new(),
             notes: Vec::new(),
+            cloud_notes: Vec::new(),
+            volume_notes: Vec::new(),
+            transfer: None,
         }
+    }
+
+    #[test]
+    fn a_transfer_function_round_trips_and_a_bad_one_is_refused() {
+        let mut s = sample();
+        assert!(
+            s.transfer.is_none(),
+            "a session saved without one reads as none"
+        );
+        s.transfer = Some(SessionTransfer {
+            colors: vec![[0.0, 0.0, 0.0, 0.0], [1.0, 1.0, 0.5, 0.25]],
+            opacity: vec![[0.0, 0.0], [1.0, 1.0]],
+        });
+        let text = serde_json::to_string(&s).unwrap();
+        let back: Session = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.transfer, s.transfer);
+        assert!(validate(&back).is_ok());
+
+        let mut too_few = sample();
+        too_few.transfer = Some(SessionTransfer {
+            colors: vec![[0.0, 0.0, 0.0, 0.0]],
+            opacity: vec![[0.0, 0.0], [1.0, 1.0]],
+        });
+        assert!(validate(&too_few).is_err(), "a colour ramp needs two stops");
+
+        let mut out_of_range = sample();
+        out_of_range.transfer = Some(SessionTransfer {
+            colors: vec![[0.0, 0.0, 0.0, 0.0], [1.0, 2.0, 0.0, 0.0]],
+            opacity: vec![[0.0, 0.0], [1.0, 1.0]],
+        });
+        assert!(
+            validate(&out_of_range).is_err(),
+            "colours are within 0 to 1"
+        );
+
+        let heat = TransferFunction::preset("heat").unwrap();
+        assert_eq!(SessionTransfer::from_function(&heat).to_function(), heat);
     }
 
     #[test]
@@ -204,6 +324,16 @@ mod tests {
             at: [0.0; 3],
         });
         assert!(validate(&long).is_err(), "a note text is capped");
+
+        let mut cloud = sample();
+        cloud.cloud_notes.push(SessionNote {
+            text: "x".into(),
+            at: [f64::INFINITY, 0.0, 0.0],
+        });
+        assert!(
+            validate(&cloud).is_err(),
+            "a point-cloud note position must be finite"
+        );
     }
 
     #[test]
