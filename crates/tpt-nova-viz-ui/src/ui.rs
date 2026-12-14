@@ -157,6 +157,20 @@ pub fn sidebar(ui: &mut Ui, state: &mut ViewerState) {
             if ui.button(isolate_label) {
                 state.isolate = !state.isolate;
             }
+            // Notes are placed by clicking the model; the text is used for the next note.
+            ui.label(&format!("Notes: {}", state.notes.len()));
+            let place_label = if state.placing_note {
+                "Placing: click the model"
+            } else {
+                "Place a note"
+            };
+            if ui.button(place_label) {
+                state.placing_note = !state.placing_note;
+            }
+            ui.text_field("Note text", &mut state.note_text);
+            if ui.button("Remove last note") {
+                state.notes.pop();
+            }
             ui.label("Open a CAD file or drop one on the window");
         }
         ViewMode::Slice => {

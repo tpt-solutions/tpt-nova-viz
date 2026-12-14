@@ -56,6 +56,13 @@ pub struct CloudStats {
     pub nodes: usize,
 }
 
+/// A note on the CAD model: text pinned to a point of the loaded model, in its own coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Note {
+    pub text: String,
+    pub at: DVec3,
+}
+
 /// Values the controls write. Nothing else in the viewer holds state.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ViewerState {
@@ -101,6 +108,12 @@ pub struct ViewerState {
     pub picked_nodes: Vec<usize>,
     /// Hides every part except the picked parts and the parts under them.
     pub isolate: bool,
+    /// Notes on the CAD model, oldest first.
+    pub notes: Vec<Note>,
+    /// Whether the next click on the CAD model places a note.
+    pub placing_note: bool,
+    /// Text of the next note placed.
+    pub note_text: String,
     /// Whether the CAD model is cut by a plane.
     pub section_on: bool,
     /// Axis the cut plane is normal to: 0 is X, 1 is Y, 2 is Z.
@@ -175,6 +188,9 @@ impl Default for ViewerState {
             section_flip: false,
             picked_nodes: Vec::new(),
             isolate: false,
+            notes: Vec::new(),
+            placing_note: false,
+            note_text: "Note".into(),
             slice_axis: Axis::Axial,
             slice_index: 32,
             slice_count: 0,

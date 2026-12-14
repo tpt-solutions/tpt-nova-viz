@@ -646,3 +646,37 @@ mod tests {
         ui.text_field("t", &mut text);
     }
 }
+
+/// Draws `s` with the 8 by 8 font at `(x, y)`, one pixel per set bit, clipped to the image. Used
+/// for labels drawn over a picture, such as notes on a model.
+pub fn draw_text(img: &mut RgbaImage, x: u32, y: u32, s: &str, c: [u8; 4]) {
+    for (i, ch) in s.chars().enumerate() {
+        let Some(rows) = bitmap(ch) else { continue };
+        for (ry, bits) in rows.iter().enumerate() {
+            for cx in 0..GLYPH {
+                let (px, py) = (x + i as u32 * GLYPH + cx, y + ry as u32);
+                if bits >> cx & 1 == 1 && px < img.width && py < img.height {
+                    img.set(px, py, c);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod draw_text_tests {
+    use super::*;
+
+    #[test]
+    fn text_is_drawn_inside_the_image_and_clipped_at_its_edge() {
+        let mut img = RgbaImage::new(20, 10);
+        draw_text(&mut img, 0, 0, "A", [255, 255, 255, 255]);
+        let lit = (0..10)
+            .flat_map(|y| (0..20).map(move |x| (x, y)))
+            .filter(|&(x, y)| img.get(x, y)[3] == 255)
+            .count();
+        assert!(lit > 0, "the glyph draws some pixels");
+        // Drawn off the edge, the text is clipped rather than panicking.
+        draw_text(&mut img, 18, 8, "WWW", [1, 2, 3, 255]);
+    }
+}

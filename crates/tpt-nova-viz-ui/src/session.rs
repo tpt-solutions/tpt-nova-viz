@@ -13,6 +13,17 @@ pub const SESSION_VERSION: u32 = 1;
 pub const MAX_SESSION_BYTES: u64 = 1 << 20;
 /// Most measurements a session file may hold.
 pub const MAX_SESSION_MEASUREMENTS: usize = 1000;
+/// Most notes a session file may hold.
+pub const MAX_SESSION_NOTES: usize = 200;
+/// Longest note text a session file may hold, in characters.
+pub const MAX_NOTE_CHARS: usize = 200;
+
+/// A note on a CAD model: its text and the model point it is pinned to.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SessionNote {
+    pub text: String,
+    pub at: [f64; 3],
+}
 
 /// The view settings and the source they apply to. Modes and kinds are stored as words, so the
 /// file reads well and survives changes to the Rust enums.
@@ -40,6 +51,9 @@ pub struct Session {
     /// measurements were kept has none.
     #[serde(default)]
     pub measurements: Vec<HistoryEntry>,
+    /// Notes placed on the CAD model, oldest first. A session saved before notes existed has none.
+    #[serde(default)]
+    pub notes: Vec<SessionNote>,
 }
 
 /// The file a session for `source` is saved to: the source's name with `.nviz.json` appended,
@@ -96,7 +110,21 @@ pub fn validate(s: &Session) -> Result<(), String> {
     for m in &s.measurements {
         let points_ok = m.points.iter().flatten().all(|v| v.is_finite());
         if !points_ok || m.value.is_some_and(|v| !v.is_finite()) {
-            return Err(format!("measurement {:?} has a number that is not finite", m.label));
+            return Err(format!(
+                "measurement {:?} has a number that is not finite",
+                m.label
+            ));
+        }
+    }
+    if s.notes.len() > MAX_SESSION_NOTES {
+        return Err(format!("session has more than {MAX_SESSION_NOTES} notes"));
+    }
+    for n in &s.notes {
+        if n.at.iter().any(|v| !v.is_finite()) {
+            return Err("a note position is not finite".into());
+        }
+        if n.text.chars().count() > MAX_NOTE_CHARS {
+            return Err(format!("a note is longer than {MAX_NOTE_CHARS} characters"));
         }
     }
     Ok(())
@@ -147,7 +175,35 @@ mod tests {
             pan_x: 0.0,
             pan_y: 0.0,
             measurements: Vec::new(),
+            notes: Vec::new(),
         }
+    }
+
+    #[test]
+    fn notes_round_trip_and_a_bad_note_is_refused() {
+        let mut s = sample();
+        s.notes.push(SessionNote {
+            text: "thin wall".into(),
+            at: [1.0, 2.0, 3.0],
+        });
+        let text = serde_json::to_string(&s).unwrap();
+        let back: Session = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.notes, s.notes);
+        assert!(validate(&back).is_ok());
+
+        let mut bad = sample();
+        bad.notes.push(SessionNote {
+            text: "x".into(),
+            at: [f64::NAN, 0.0, 0.0],
+        });
+        assert!(validate(&bad).is_err(), "a note position must be finite");
+
+        let mut long = sample();
+        long.notes.push(SessionNote {
+            text: "x".repeat(MAX_NOTE_CHARS + 1),
+            at: [0.0; 3],
+        });
+        assert!(validate(&long).is_err(), "a note text is capped");
     }
 
     #[test]

@@ -2,8 +2,8 @@
 //! The window and frame loop on tpt-window. Window events become viewer state. Each frame is drawn
 //! on the CPU, with the viewport and the controls in one image, and shown with `present_rgba`.
 use crate::cad::{
-    exploded, isolated, pick_at, render_cad_image, section_plane, sectioned, Orbit, PendingCad,
-    PICK_SLOP_PX,
+    exploded, isolated, pick_at, pick_point, project_point, render_cad_image, section_plane,
+    sectioned, Orbit, PendingCad, PICK_SLOP_PX,
 };
 use crate::cloud::PendingCloud;
 use crate::export::{render_content, start_export, ExportContent};
@@ -15,11 +15,16 @@ use crate::scene::{
     camera, camera_for_bounds, cloud_scene, demo_scene, phantom, slice_count, slice_point_world,
     ViewMode, ViewerState, CLOUD_POINT_BUDGET,
 };
-use crate::session::{read_session, session_path, write_session, Session, SESSION_VERSION};
+use crate::session::{
+    read_session, session_path, write_session, Session, SessionNote, MAX_NOTE_CHARS,
+    SESSION_VERSION,
+};
 use crate::ui::{
     fill_rect, shortcut_overlay, sidebar, status_bar, CANVAS_BG, PANEL_BG, SIDEBAR_W, STATUS_H,
 };
+use std::collections::hash_map::DefaultHasher;
 use std::error::Error;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
@@ -27,7 +32,7 @@ use std::time::Duration;
 use tpt_nova_viz_cad::{plane_segments, CadModel};
 use tpt_nova_viz_core::{Aabb, DVec3, RgbaImage, VizResult};
 use tpt_nova_viz_export::{write_image, ExportHandle};
-use tpt_nova_viz_gui::{open_file, open_folder, Input, Ui, UiState, GAP, ROW};
+use tpt_nova_viz_gui::{draw_text, open_file, open_folder, Input, Ui, UiState, GAP, GLYPH, ROW};
 use tpt_nova_viz_measure::{Measurement, MeasurementHistory, MeasurementKind, MeasurementUnit};
 use tpt_nova_viz_pointcloud::Octree;
 use tpt_nova_viz_soft::{composite_premultiplied_over, SoftRenderer};
@@ -130,6 +135,23 @@ fn take_pick(slot: &mut Option<Receiver<Option<PathBuf>>>) -> Option<Option<Path
 /// isolating (they only change the copy then).
 type CadDisplayKey = ([u32; 6], Vec<usize>);
 
+/// Sets a pixel when it is inside the image, and does nothing when it is not.
+fn put_clipped(img: &mut RgbaImage, x: i64, y: i64, c: [u8; 4]) {
+    if x >= 0 && y >= 0 && (x as u32) < img.width && (y as u32) < img.height {
+        img.set(x as u32, y as u32, c);
+    }
+}
+
+/// A hash of the notes' texts and points, so a change to them draws the viewport again.
+fn notes_hash(notes: &[crate::scene::Note]) -> u64 {
+    let mut h = DefaultHasher::new();
+    for n in notes {
+        n.text.hash(&mut h);
+        n.at.to_array().map(f64::to_bits).hash(&mut h);
+    }
+    h.finish()
+}
+
 fn cad_display_key(state: &ViewerState) -> CadDisplayKey {
     let bits = [
         state.explode.to_bits(),
@@ -166,6 +188,8 @@ struct ViewKey {
     orbit: [u64; 5],
     /// Explode and section settings of the CAD view, as bits. Unused for the other views.
     display: CadDisplayKey,
+    /// Hash of the CAD notes, so placing or removing one draws the image again.
+    notes: u64,
     /// Generation of the CAD model shown. Unused for the other views.
     cad_gen: u64,
 }
@@ -397,6 +421,14 @@ impl Viewer {
         };
         self.history.entries = session.measurements.clone();
         self.history.undone.clear();
+        self.state.notes = session
+            .notes
+            .iter()
+            .map(|n| crate::scene::Note {
+                text: n.text.clone(),
+                at: DVec3::from_array(n.at),
+            })
+            .collect();
         self.session_mode = Some(mode);
         self.open_path(source);
     }
@@ -421,6 +453,15 @@ impl Viewer {
             pan_x: self.orbit.pan[0],
             pan_y: self.orbit.pan[1],
             measurements: self.history.entries.clone(),
+            notes: self
+                .state
+                .notes
+                .iter()
+                .map(|n| SessionNote {
+                    text: n.text.clone(),
+                    at: n.at.to_array(),
+                })
+                .collect(),
         };
         let path = session_path(&source);
         self.state.status = match write_session(&path, &session) {
@@ -456,6 +497,8 @@ impl Viewer {
                 // orbit it saved.
                 if self.session_mode.is_none() {
                     self.orbit = Orbit::default();
+                    self.state.notes.clear();
+                    self.state.placing_note = false;
                 }
                 self.state.mode = self.session_mode.take().unwrap_or(ViewMode::Cad);
                 self.state.status = format!("Loaded {triangles} triangles");
@@ -504,7 +547,11 @@ impl Viewer {
         if self.input.released {
             if let Some(from) = self.press_at.take() {
                 if (p[0] - from[0]).hypot(p[1] - from[1]) < PICK_SLOP_PX {
-                    self.pick_at_pointer(vw, vh, self.press_shift);
+                    if self.state.placing_note {
+                        self.place_note_at_pointer(vw, vh);
+                    } else {
+                        self.pick_at_pointer(vw, vh, self.press_shift);
+                    }
                 }
             }
         }
@@ -593,11 +640,76 @@ impl Viewer {
         Some(shown)
     }
 
+    /// Places a note at the model point under the pointer. Notes are kept in the loaded model's
+    /// coordinates, so a note is placed only with Explode at zero, when the parts are where they
+    /// were loaded. A miss keeps placing mode on, so the next click can try again.
+    fn place_note_at_pointer(&mut self, vw: u32, vh: u32) {
+        if self.state.explode > 0.0 {
+            self.state.status = "Set Explode to 0 to place a note".into();
+            return;
+        }
+        let Some(model) = self.display_cad() else {
+            return;
+        };
+        let p = self.input.pos;
+        let x = f64::from(p[0] - SIDEBAR_W as f32);
+        let y = f64::from(p[1]);
+        match pick_point(&model, self.orbit, vw, vh, x, y) {
+            Some(at) => {
+                let typed = self.state.note_text.trim();
+                let text = if typed.is_empty() {
+                    "Note".to_owned()
+                } else {
+                    typed.chars().take(MAX_NOTE_CHARS).collect()
+                };
+                self.state.notes.push(crate::scene::Note { text, at });
+                self.state.placing_note = false;
+                self.state.status = format!("Added note {}", self.state.notes.len());
+            }
+            None => {
+                self.state.status = "No part under the pointer to place a note on".into();
+            }
+        }
+    }
+
+    /// Draws each note over the model: a marker at its point, and its number and text beside it.
+    fn draw_notes(&self, img: &mut RgbaImage, model: &CadModel, vw: u32, vh: u32) {
+        const MARK: [u8; 4] = [255, 190, 60, 255];
+        const TEXT: [u8; 4] = [230, 230, 230, 255];
+        for (i, note) in self.state.notes.iter().enumerate() {
+            let Some([x, y]) = project_point(model, self.orbit, vw, vh, note.at) else {
+                continue;
+            };
+            let (x, y) = (x.round() as i64, y.round() as i64);
+            for dy in -2..=2 {
+                for dx in -2..=2 {
+                    put_clipped(img, x + dx, y + dy, MARK);
+                }
+            }
+            let label = format!("{}: {}", i + 1, note.text);
+            let (bx, by) = (x + 6, y - i64::from(ROW / 2));
+            let width = label.chars().count() as u32 * GLYPH + 6;
+            for yy in 0..i64::from(ROW) {
+                for xx in 0..i64::from(width) {
+                    put_clipped(img, bx + xx, by + yy, PANEL_BG);
+                }
+            }
+            let (tx, ty) = (bx + 3, by + i64::from((ROW - GLYPH) / 2));
+            if tx >= 0 && ty >= 0 {
+                draw_text(img, tx as u32, ty as u32, &label, TEXT);
+            }
+        }
+    }
+
     /// Draws the CAD model from the orbit camera, over the canvas colour. With no model it shows
     /// the canvas alone.
     fn render_cad_view(&mut self, vw: u32, vh: u32) -> VizResult<RgbaImage> {
         let model = self.display_cad();
-        render_cad_image(model.as_deref(), self.orbit, vw, vh, &self.section_lines)
+        let mut img = render_cad_image(model.as_deref(), self.orbit, vw, vh, &self.section_lines)?;
+        if let Some(model) = model.as_deref() {
+            self.draw_notes(&mut img, model, vw, vh);
+        }
+        Ok(img)
     }
 
     /// Records one window event as pointer or text input, or as a keyboard shortcut.
@@ -924,6 +1036,11 @@ impl Viewer {
                 cad_display_key(state)
             } else {
                 ([0; 6], Vec::new())
+            },
+            notes: if state.mode == ViewMode::Cad {
+                notes_hash(&state.notes)
+            } else {
+                0
             },
             cad_gen: if state.mode == ViewMode::Cad {
                 self.cad_gen
@@ -1344,7 +1461,7 @@ mod tests {
         );
     }
 
-    fn bracket() -> std::path::PathBuf {
+    pub(super) fn bracket() -> std::path::PathBuf {
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../samples/bracket.obj")
     }
 
@@ -1367,7 +1484,9 @@ mod tests {
     #[test]
     fn moving_the_explode_slider_or_the_pan_draws_the_view_again() {
         let mut viewer = Viewer::new(phantom().unwrap());
-        viewer.cad = Some(Arc::new(tpt_nova_viz_cad::load_cad(&bracket()).unwrap()));
+        viewer.cad = Some(Arc::new(
+            tpt_nova_viz_cad::load_cad(&super::tests::bracket()).unwrap(),
+        ));
         viewer.state.mode = ViewMode::Cad;
         viewer.update_viewport(160, 120);
         let first = viewer.view_key.clone();
@@ -1393,7 +1512,9 @@ mod tests {
     #[test]
     fn a_section_outlines_the_cut_and_only_while_it_is_on() {
         let mut viewer = Viewer::new(phantom().unwrap());
-        viewer.cad = Some(Arc::new(tpt_nova_viz_cad::load_cad(&bracket()).unwrap()));
+        viewer.cad = Some(Arc::new(
+            tpt_nova_viz_cad::load_cad(&super::tests::bracket()).unwrap(),
+        ));
         viewer.state.mode = ViewMode::Cad;
         viewer.display_cad();
         assert!(
@@ -1414,7 +1535,9 @@ mod tests {
     #[test]
     fn the_explode_copy_is_reused_until_the_slider_moves_and_a_click_names_a_part() {
         let mut viewer = Viewer::new(phantom().unwrap());
-        viewer.cad = Some(Arc::new(tpt_nova_viz_cad::load_cad(&bracket()).unwrap()));
+        viewer.cad = Some(Arc::new(
+            tpt_nova_viz_cad::load_cad(&super::tests::bracket()).unwrap(),
+        ));
         viewer.state.mode = ViewMode::Cad;
         let still = viewer.display_cad().unwrap();
         viewer.state.explode = 0.5;
@@ -1445,7 +1568,9 @@ mod tests {
     #[test]
     fn shift_click_adds_and_removes_parts_and_a_plain_click_starts_again() {
         let mut viewer = Viewer::new(phantom().unwrap());
-        viewer.cad = Some(Arc::new(tpt_nova_viz_cad::load_cad(&bracket()).unwrap()));
+        viewer.cad = Some(Arc::new(
+            tpt_nova_viz_cad::load_cad(&super::tests::bracket()).unwrap(),
+        ));
         viewer.state.mode = ViewMode::Cad;
         // Scan a grid once: note a point on each part and one point on nothing.
         let mut on_part: Vec<([f32; 2], usize)> = Vec::new();
@@ -1503,7 +1628,9 @@ mod tests {
     #[test]
     fn a_cad_model_is_drawn_over_the_background() {
         let mut viewer = Viewer::new(phantom().unwrap());
-        viewer.cad = Some(Arc::new(tpt_nova_viz_cad::load_cad(&bracket()).unwrap()));
+        viewer.cad = Some(Arc::new(
+            tpt_nova_viz_cad::load_cad(&super::tests::bracket()).unwrap(),
+        ));
         viewer.state.mode = ViewMode::Cad;
         let img = viewer.render_cad_view(160, 120).unwrap();
         let mut background = 0usize;
@@ -1601,6 +1728,7 @@ mod tests {
             pan_x: 0.0,
             pan_y: 0.0,
             measurements: Vec::new(),
+            notes: Vec::new(),
         };
         write_session(&looping, &session).unwrap();
         let mut viewer = Viewer::new(phantom().unwrap());
@@ -1757,5 +1885,65 @@ mod hidpi_tests {
         logical.set(2, 1, [5, 6, 7, 8]);
         let same = to_physical(logical, 3, 2);
         assert_eq!(same.get(2, 1), [5, 6, 7, 8]);
+    }
+}
+
+#[cfg(test)]
+mod notes_tests {
+    use super::*;
+
+    #[test]
+    fn a_note_is_placed_on_the_part_under_the_pointer_and_drawn_there() {
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.cad = Some(Arc::new(
+            tpt_nova_viz_cad::load_cad(&super::tests::bracket()).unwrap(),
+        ));
+        viewer.state.mode = ViewMode::Cad;
+        let model = viewer.display_cad().unwrap();
+        let mut spot = None;
+        'scan: for gy in 0..24 {
+            for gx in 0..32 {
+                let (x, y) = (f64::from(gx) * 5.0 + 2.5, f64::from(gy) * 5.0 + 2.5);
+                if pick_point(&model, viewer.orbit, 160, 120, x, y).is_some() {
+                    spot = Some((x, y));
+                    break 'scan;
+                }
+            }
+        }
+        let (x, y) = spot.expect("the bracket is visible");
+        viewer.input.pos = [SIDEBAR_W as f32 + x as f32, y as f32];
+        viewer.state.placing_note = true;
+        viewer.state.note_text = "thin wall".into();
+        viewer.place_note_at_pointer(160, 120);
+        assert_eq!(viewer.state.notes.len(), 1);
+        assert_eq!(viewer.state.notes[0].text, "thin wall");
+        assert!(!viewer.state.placing_note, "one click places one note");
+
+        // The note's marker is drawn where the note sits, and the note projects back to the click.
+        let at = project_point(&model, viewer.orbit, 160, 120, viewer.state.notes[0].at).unwrap();
+        assert!((at[0] - x as f32).abs() < 1.0 && (at[1] - y as f32).abs() < 1.0);
+        let img = viewer.render_cad_view(160, 120).unwrap();
+        assert_eq!(
+            img.get(at[0].round() as u32, at[1].round() as u32),
+            [255, 190, 60, 255]
+        );
+    }
+
+    #[test]
+    fn a_note_is_not_placed_while_the_parts_are_exploded() {
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.cad = Some(Arc::new(
+            tpt_nova_viz_cad::load_cad(&super::tests::bracket()).unwrap(),
+        ));
+        viewer.state.mode = ViewMode::Cad;
+        viewer.state.explode = 0.5;
+        viewer.state.placing_note = true;
+        viewer.input.pos = [SIDEBAR_W as f32 + 80.0, 60.0];
+        viewer.place_note_at_pointer(160, 120);
+        assert!(viewer.state.notes.is_empty());
+        assert!(
+            viewer.state.placing_note,
+            "placing stays on until a note can be placed"
+        );
     }
 }

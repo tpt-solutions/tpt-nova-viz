@@ -82,6 +82,20 @@ pub fn pick_at(
     x: f64,
     y: f64,
 ) -> Option<PickHit> {
+    let (origin, dir) = pixel_ray(model, orbit, width, height, x, y);
+    pick(model, origin, dir)
+}
+
+/// The ray through the point `(x, y)` of the viewport, as an origin and a direction. The
+/// direction is not normalised.
+fn pixel_ray(
+    model: &CadModel,
+    orbit: Orbit,
+    width: u32,
+    height: u32,
+    x: f64,
+    y: f64,
+) -> (DVec3, DVec3) {
     // The image is moved by the pan when drawn, so undo the move before finding the ray.
     let (dx, dy) = pan_px(orbit, width, height);
     let (x, y) = (x - dx as f64, y - dy as f64);
@@ -93,7 +107,44 @@ pub fn pick_at(
         .view_proj
         .inverse()
         .project_point3(DVec3::new(ndc_x, ndc_y, 1.0));
-    pick(model, view.eye, far - view.eye)
+    (view.eye, far - view.eye)
+}
+
+/// The point of `model` under the pixel `(x, y)`, where the ray from the eye first meets it. None
+/// when the pixel shows the background.
+pub fn pick_point(
+    model: &CadModel,
+    orbit: Orbit,
+    width: u32,
+    height: u32,
+    x: f64,
+    y: f64,
+) -> Option<DVec3> {
+    let (origin, dir) = pixel_ray(model, orbit, width, height, x, y);
+    let hit = pick(model, origin, dir)?;
+    let dir = dir.try_normalize()?;
+    Some(origin + dir * hit.distance)
+}
+
+/// The viewport pixel where the model point `p` is drawn, as `(x, y)` counted from the top left
+/// corner, and moved by the pan. None when `p` is behind the eye.
+pub fn project_point(
+    model: &CadModel,
+    orbit: Orbit,
+    width: u32,
+    height: u32,
+    p: DVec3,
+) -> Option<[f32; 2]> {
+    let view = view_for(model, orbit, width, height);
+    let clip = view.view_proj * p.extend(1.0);
+    if clip.w <= 0.0 {
+        return None;
+    }
+    let ndc = clip.truncate() / clip.w;
+    let (dx, dy) = pan_px(orbit, width, height);
+    let x = (ndc.x * 0.5 + 0.5) * f64::from(width) + dx as f64;
+    let y = (1.0 - (ndc.y * 0.5 + 0.5)) * f64::from(height) + dy as f64;
+    Some([x as f32, y as f32])
 }
 
 /// The cutting plane for the section view. `axis` 0 to 2 is X, Y or Z, and `pos` in `0..=1` is
