@@ -119,6 +119,44 @@ pub fn sidebar(ui: &mut Ui, state: &mut ViewerState) {
         }
         ViewMode::Cad => {
             ui.label("Drag to orbit, wheel to zoom, R resets");
+            ui.label("Click a part to name it");
+            ui.label("Shift-click adds a part");
+            ui.slider("Explode", &mut state.explode, 0.0, 1.0);
+            let picked = match (&state.picked, state.picked_nodes.len()) {
+                (_, n) if n > 1 => format!("{n} parts picked"),
+                (Some(name), _) => format!("Part: {name}"),
+                (None, _) => "No part picked".to_owned(),
+            };
+            ui.label(&picked);
+            ui.label("Section");
+            if ui.choice("Section off", !state.section_on) {
+                state.section_on = false;
+            }
+            if ui.choice("Section on", state.section_on) {
+                state.section_on = true;
+            }
+            if ui.choice("Cut across X", state.section_axis == 0) {
+                state.section_axis = 0;
+            }
+            if ui.choice("Cut across Y", state.section_axis == 1) {
+                state.section_axis = 1;
+            }
+            if ui.choice("Cut across Z", state.section_axis == 2) {
+                state.section_axis = 2;
+            }
+            ui.slider("Position", &mut state.section_pos, 0.0, 1.0);
+            if ui.button("Flip side") {
+                state.section_flip = !state.section_flip;
+            }
+            // Isolating with no part picked shows every part, so the button has no effect then.
+            let isolate_label = if state.isolate {
+                "Show all parts"
+            } else {
+                "Isolate picked part"
+            };
+            if ui.button(isolate_label) {
+                state.isolate = !state.isolate;
+            }
             ui.label("Open a CAD file or drop one on the window");
         }
         ViewMode::Slice => {

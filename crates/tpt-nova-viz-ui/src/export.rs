@@ -3,8 +3,8 @@
 //! a worker thread, so it needs no GPU and does not stall the window.
 use crate::cad::{render_cad_image, Orbit};
 use crate::scene::{
-    camera, camera_for_bounds, cloud_scene, demo_scene, volume_camera, volume_options, ViewMode,
-    ViewerState, CLOUD_POINT_BUDGET,
+    camera, camera_for_bounds, cloud_scene, demo_scene, render_spacing, volume_camera,
+    volume_options, ViewMode, ViewerState, CLOUD_POINT_BUDGET,
 };
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -62,7 +62,7 @@ pub fn volume_request<'a>(
     let cam = volume_camera();
     let params = RaycastParams {
         dims: volume.dims,
-        spacing: volume.spacing,
+        spacing: render_spacing(volume),
         data: &volume.data,
         window: opts.window,
         level: opts.level,
@@ -112,7 +112,7 @@ pub fn render_content(content: &ExportContent, width: u32, height: u32) -> VizRe
             SoftRenderer::new().render_volume(&params, &view, width, height)
         }
         ExportContent::Cad(model, orbit) => {
-            render_cad_image(model.as_deref(), *orbit, width, height)
+            render_cad_image(model.as_deref(), *orbit, width, height, &[])
         }
     }
 }
@@ -145,6 +145,52 @@ mod tests {
     use super::*;
     use crate::scene::phantom;
     use std::time::{Duration, Instant};
+    use tpt_nova_viz_core::DVec3;
+
+    /// A ball of 2 mm voxels, 64 across: 0.128 m, the size of the sample file. Its values fall off
+    /// from the centre, as the sample's do.
+    fn small_ball() -> Volume {
+        let n = 64usize;
+        let mut data = Vec::with_capacity(n * n * n);
+        for z in 0..n {
+            for y in 0..n {
+                for x in 0..n {
+                    let r =
+                        (DVec3::new(x as f64, y as f64, z as f64) - DVec3::splat(31.5)).length();
+                    data.push((((1.0 - r / 26.0).clamp(0.0, 1.0)) * 0.9) as f32);
+                }
+            }
+        }
+        Volume::new([n; 3], DVec3::splat(0.002), data).unwrap()
+    }
+
+    #[test]
+    fn a_small_physical_volume_fills_the_view_as_the_phantom_does() {
+        let volume = small_ball();
+        let state = ViewerState::default();
+        let lut = lookup_table(&state.transfer);
+        let coverage = |spacing: Option<DVec3>| {
+            let (mut params, view) = volume_request(&volume, &state, &lut);
+            if let Some(s) = spacing {
+                params.spacing = s;
+            }
+            let img = SoftRenderer::new()
+                .render_volume_region(&params, &view, (96, 96), (0, 0, 96, 96))
+                .unwrap();
+            let lit = (0..96)
+                .flat_map(|y| (0..96).map(move |x| (x, y)))
+                .filter(|&(x, y)| img.get(x, y)[3] > 16)
+                .count();
+            lit as f64 / (96.0 * 96.0)
+        };
+        let fitted = coverage(None);
+        let raw = coverage(Some(volume.spacing));
+        assert!(
+            fitted > 0.02,
+            "the ball fills a visible part of the view: {fitted}"
+        );
+        assert!(raw < 0.005, "the unscaled spacing leaves only a dot: {raw}");
+    }
 
     /// Waits for an export to finish, with a limit so a hang fails the test.
     fn wait(handle: &ExportHandle) -> VizResult<std::path::PathBuf> {

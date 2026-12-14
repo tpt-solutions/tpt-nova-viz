@@ -51,7 +51,11 @@ mod imp {
                 Some(held) if held.0 == generation => held,
                 _ => (
                     generation,
-                    self.ctx.upload(volume.dims, volume.spacing, &volume.data)?,
+                    self.ctx.upload(
+                        volume.dims,
+                        crate::scene::render_spacing(volume),
+                        &volume.data,
+                    )?,
                 ),
             };
             let lut = lookup_table(&state.transfer);

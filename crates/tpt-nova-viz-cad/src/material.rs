@@ -32,6 +32,16 @@ fn channel(c: Color) -> DVec3 {
     DVec3::new(c.r as f64, c.g as f64, c.b as f64)
 }
 
+/// The light term for a cosine `ndl`. An ordinary surface gets none from behind the light. A
+/// `double_lit` surface takes the light from either side.
+fn light_term(m: &CadMaterial, ndl: f64) -> f64 {
+    if m.double_lit {
+        ndl.abs()
+    } else {
+        ndl.max(0.0)
+    }
+}
+
 fn to_color(v: DVec3) -> Color {
     Color::rgb(
         v.x.clamp(0.0, 1.0) as f32,
@@ -46,7 +56,7 @@ impl MaterialModel for PhongModel {
     }
 
     fn shade(&self, m: &CadMaterial, n: DVec3, l: DVec3, v: DVec3) -> Color {
-        let ndl = n.dot(l).max(0.0);
+        let ndl = light_term(m, n.dot(l));
         let h = (l + v).normalize_or_zero();
         let shininess = 2.0 / (m.roughness as f64).max(1e-3).powi(2) - 2.0;
         let spec = n.dot(h).max(0.0).powf(shininess);
@@ -62,7 +72,7 @@ impl MaterialModel for PbrModel {
     }
 
     fn shade(&self, m: &CadMaterial, n: DVec3, l: DVec3, v: DVec3) -> Color {
-        let ndl = n.dot(l).max(0.0);
+        let ndl = light_term(m, n.dot(l));
         let ndv = n.dot(v).max(1e-4);
         if ndl == 0.0 {
             return Color::BLACK;
@@ -106,5 +116,27 @@ mod tests {
             assert!(lit.r > dark.r, "{}", model.name());
         }
         assert!(material_model("custom").is_none());
+    }
+
+    #[test]
+    fn a_double_lit_surface_is_lit_from_behind_and_an_ordinary_one_is_not() {
+        let plain = CadMaterial::default_material();
+        let mut both = CadMaterial::default_material();
+        both.double_lit = true;
+        let n = DVec3::Z;
+        let v = DVec3::Z;
+        for model in [
+            material_model("phong").unwrap(),
+            material_model("pbr").unwrap(),
+        ] {
+            let behind = -DVec3::Z;
+            let ordinary = model.shade(&plain, n, behind, v);
+            let lit = model.shade(&both, n, behind, v);
+            assert!(lit.r > ordinary.r, "{}", model.name());
+            // Lit from the front, the two agree.
+            let front = model.shade(&plain, n, DVec3::Z, v);
+            let front_both = model.shade(&both, n, DVec3::Z, v);
+            assert!((front.r - front_both.r).abs() < 1e-6, "{}", model.name());
+        }
     }
 }

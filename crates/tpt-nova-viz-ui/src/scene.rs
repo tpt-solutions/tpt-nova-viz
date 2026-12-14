@@ -92,6 +92,23 @@ pub struct ViewerState {
     pub export_requested: bool,
     /// Colour and opacity of the volume, over normalised values `0..=1`.
     pub transfer: TransferFunction,
+    /// How far the CAD parts move apart from the centre, `0..=1`. Zero draws the model as loaded.
+    pub explode: f32,
+    /// Name of the CAD part last clicked, or None when the click found no part.
+    pub picked: Option<String>,
+    /// Indices of the nodes picked, in the order picked. Indices, not names, so parts that
+    /// share a name are told apart. Shift-click adds or removes a part.
+    pub picked_nodes: Vec<usize>,
+    /// Hides every part except the picked parts and the parts under them.
+    pub isolate: bool,
+    /// Whether the CAD model is cut by a plane.
+    pub section_on: bool,
+    /// Axis the cut plane is normal to: 0 is X, 1 is Y, 2 is Z.
+    pub section_axis: usize,
+    /// Where the plane sits across the model's bounds, `0..=1`.
+    pub section_pos: f32,
+    /// Keeps the side of the plane facing away from the axis direction.
+    pub section_flip: bool,
     /// Axis the slice view cuts along.
     pub slice_axis: Axis,
     /// Slice number along `slice_axis`, clamped by the frame loop to the volume.
@@ -150,6 +167,14 @@ impl Default for ViewerState {
             export_scale: 2,
             export_requested: false,
             transfer: TransferFunction::default(),
+            explode: 0.0,
+            picked: None,
+            section_on: false,
+            section_axis: 0,
+            section_pos: 0.5,
+            section_flip: false,
+            picked_nodes: Vec::new(),
+            isolate: false,
             slice_axis: Axis::Axial,
             slice_index: 32,
             slice_count: 0,
@@ -352,6 +377,23 @@ pub fn normalise(volume: &Volume) -> VizResult<Volume> {
         .map(|&v| if range > 0.0 { (v - lo) / range } else { 0.0 })
         .collect();
     Volume::new(volume.dims, volume.spacing, data)
+}
+
+/// The voxel size the volume is sampled with on screen. The volume camera frames a unit cube, so
+/// the physical spacing is scaled until the longest side of the volume is one unit. The volume's
+/// own spacing stays in metres, which measurements use. A volume with no extent keeps its spacing.
+pub fn render_spacing(volume: &Volume) -> DVec3 {
+    let extent = DVec3::new(
+        volume.dims[0] as f64,
+        volume.dims[1] as f64,
+        volume.dims[2] as f64,
+    ) * volume.spacing;
+    let longest = extent.max_element();
+    if longest.is_finite() && longest > 0.0 {
+        volume.spacing / longest
+    } else {
+        volume.spacing
+    }
 }
 
 /// The volume camera: outside the unit cube, looking at its centre.

@@ -409,6 +409,7 @@ fn read_materials(doc: &Value) -> Vec<CadMaterial> {
                 specular: Color::rgb(0.04, 0.04, 0.04),
                 roughness: pbr["roughnessFactor"].as_f64().unwrap_or(1.0) as f32,
                 metallic: pbr["metallicFactor"].as_f64().unwrap_or(1.0) as f32,
+                double_lit: false,
             }
         })
         .collect()

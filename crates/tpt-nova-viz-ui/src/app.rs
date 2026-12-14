@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 //! The window and frame loop on tpt-window. Window events become viewer state. Each frame is drawn
 //! on the CPU, with the viewport and the controls in one image, and shown with `present_rgba`.
-use crate::cad::{render_cad_image, Orbit, PendingCad};
+use crate::cad::{
+    exploded, isolated, pick_at, render_cad_image, section_plane, sectioned, Orbit, PendingCad,
+    PICK_SLOP_PX,
+};
 use crate::cloud::PendingCloud;
 use crate::export::{render_content, start_export, ExportContent};
 use crate::gpu::GpuPath;
@@ -21,7 +24,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::Arc;
 use std::time::Duration;
-use tpt_nova_viz_cad::CadModel;
+use tpt_nova_viz_cad::{plane_segments, CadModel};
 use tpt_nova_viz_core::{Aabb, DVec3, RgbaImage, VizResult};
 use tpt_nova_viz_export::{write_image, ExportHandle};
 use tpt_nova_viz_gui::{open_file, open_folder, Input, Ui, UiState, GAP, ROW};
@@ -121,6 +124,29 @@ fn take_pick(slot: &mut Option<Receiver<Option<PathBuf>>>) -> Option<Option<Path
     }
 }
 
+/// The CAD settings that change the model as drawn: explode, and the section plane. Each is a bit
+/// pattern, so the comparison is exact.
+/// What the CAD display copy was built from: the scalar settings, then the picked nodes when
+/// isolating (they only change the copy then).
+type CadDisplayKey = ([u32; 6], Vec<usize>);
+
+fn cad_display_key(state: &ViewerState) -> CadDisplayKey {
+    let bits = [
+        state.explode.to_bits(),
+        u32::from(state.section_on),
+        state.section_axis as u32,
+        state.section_pos.to_bits(),
+        u32::from(state.section_flip),
+        u32::from(state.isolate),
+    ];
+    let nodes = if state.isolate {
+        state.picked_nodes.clone()
+    } else {
+        Vec::new()
+    };
+    (bits, nodes)
+}
+
 /// What the viewport image was drawn from. A change to any part of it draws the image again.
 #[derive(Clone, PartialEq)]
 struct ViewKey {
@@ -136,8 +162,10 @@ struct ViewKey {
     point_size: u32,
     /// Generation of the volume or the point cloud shown, so a new file redraws.
     generation: u64,
-    /// Yaw, pitch and zoom of the CAD view, as bits. Unused for the other views.
-    orbit: [u64; 3],
+    /// Yaw, pitch, zoom and pan of the CAD view, as bits. Unused for the other views.
+    orbit: [u64; 5],
+    /// Explode and section settings of the CAD view, as bits. Unused for the other views.
+    display: CadDisplayKey,
     /// Generation of the CAD model shown. Unused for the other views.
     cad_gen: u64,
 }
@@ -188,6 +216,16 @@ struct Viewer {
     /// The CAD model shown in the CAD view, its generation, and the read in progress.
     cad: Option<Arc<CadModel>>,
     cad_gen: u64,
+    /// The model as drawn, with the display settings and model generation it was made for.
+    display: Option<(CadDisplayKey, u64, Arc<CadModel>)>,
+    /// Segments where the section plane crosses the model, drawn as the cut's outline. Empty when
+    /// the section is off.
+    section_lines: Vec<(DVec3, DVec3)>,
+    /// Where the left button went down in the CAD viewport. A short press picks a part.
+    press_at: Option<[f32; 2]>,
+    /// Whether Shift was held when the left button went down. A pick is read from this, so a
+    /// Shift lifted just before the release still counts as held for the click.
+    press_shift: bool,
     cad_loading: Option<PendingCad>,
     cad_path: String,
     cad_requested: bool,
@@ -255,6 +293,10 @@ impl Viewer {
             viewport_px: (1, 1),
             cad: None,
             cad_gen: 0,
+            display: None,
+            section_lines: Vec::new(),
+            press_at: None,
+            press_shift: false,
             cad_loading: None,
             cad_path: String::new(),
             cad_requested: false,
@@ -404,6 +446,8 @@ impl Viewer {
                 let triangles = model.triangle_count();
                 self.cad = Some(Arc::new(model));
                 self.cad_gen += 1;
+                self.state.picked = None;
+                self.state.picked_nodes.clear();
                 // A model opened by hand is framed from the default orbit. A session keeps the
                 // orbit it saved.
                 if self.session_mode.is_none() {
@@ -421,6 +465,7 @@ impl Viewer {
     fn update_orbit(&mut self, vw: u32, vh: u32) {
         if self.state.mode != ViewMode::Cad {
             self.drag_from = None;
+            self.press_at = None;
             return;
         }
         let p = self.input.pos;
@@ -431,6 +476,7 @@ impl Viewer {
         // A press always sets the drag's start, so a press outside the viewport drags nothing.
         if self.input.pressed {
             self.drag_from = in_view.then_some(p);
+            self.press_at = in_view.then_some(p);
         }
         if !self.input.down {
             self.drag_from = None;
@@ -450,15 +496,104 @@ impl Viewer {
             self.orbit.pan_by(p[0] - from[0], p[1] - from[1], vw, vh);
             self.pan_from = Some(p);
         }
+        // A release close to where the press began is a click, and a click names the part under it.
+        if self.input.released {
+            if let Some(from) = self.press_at.take() {
+                if (p[0] - from[0]).hypot(p[1] - from[1]) < PICK_SLOP_PX {
+                    self.pick_at_pointer(vw, vh, self.press_shift);
+                }
+            }
+        }
         if in_view && self.input.scroll != 0.0 {
             self.orbit.zoom_by(self.input.scroll);
         }
     }
 
+    /// Names the part under the pointer, or clears the name when the pointer is off the model.
+    fn pick_at_pointer(&mut self, vw: u32, vh: u32, shift: bool) {
+        let Some(model) = self.display_cad() else {
+            return;
+        };
+        let p = self.input.pos;
+        let x = f64::from(p[0] - SIDEBAR_W as f32);
+        let y = f64::from(p[1]);
+        let hit = pick_at(&model, self.orbit, vw, vh, x, y).map(|hit| hit.node);
+        match hit {
+            // Shift adds the part, or removes it when it is already picked. A plain click picks
+            // only this part.
+            Some(node) => {
+                if shift {
+                    if let Some(at) = self.state.picked_nodes.iter().position(|&n| n == node) {
+                        self.state.picked_nodes.remove(at);
+                    } else {
+                        self.state.picked_nodes.push(node);
+                    }
+                } else {
+                    self.state.picked_nodes = vec![node];
+                }
+            }
+            // A click on nothing clears the pick, but a shift-click on nothing keeps it.
+            None if !shift => self.state.picked_nodes.clear(),
+            None => {}
+        }
+        // The label names the last part in the selection, or none when it is empty.
+        self.state.picked = self.state.picked_nodes.last().and_then(|&node| {
+            model.nodes.get(node).map(|node| {
+                if node.name.is_empty() {
+                    "Unnamed part".to_owned()
+                } else {
+                    node.name.clone()
+                }
+            })
+        });
+    }
+
+    /// The model as it is drawn: the loaded model, moved apart by the explode slider and cut by
+    /// the section plane. The copy is rebuilt only when those settings or the loaded model change.
+    fn display_cad(&mut self) -> Option<Arc<CadModel>> {
+        let model = self.cad.clone()?;
+        let bits = cad_display_key(&self.state);
+        if let Some((b, g, shown)) = &self.display {
+            if *b == bits && *g == self.cad_gen {
+                return Some(Arc::clone(shown));
+            }
+        }
+        let moved = if self.state.explode > 0.0 {
+            Arc::new(exploded(&model, self.state.explode))
+        } else {
+            Arc::clone(&model)
+        };
+        // Isolating keeps the picked part and the parts under it. With no part picked there is
+        // nothing to keep, so every part stays.
+        let moved = if self.state.isolate && !self.state.picked_nodes.is_empty() {
+            Arc::new(isolated(&moved, &self.state.picked_nodes))
+        } else {
+            moved
+        };
+        let mut section_lines = Vec::new();
+        let shown = match section_plane(
+            &model.bounds,
+            self.state.section_axis,
+            self.state.section_pos,
+            self.state.section_flip,
+        ) {
+            Some(plane) if self.state.section_on => {
+                // The outline is where the plane crosses the model before it is cut.
+                section_lines = plane_segments(&moved, &plane);
+                Arc::new(sectioned(&moved, &plane))
+            }
+            _ => moved,
+        };
+        self.section_lines = section_lines;
+        self.display = Some((bits, self.cad_gen, Arc::clone(&shown)));
+        Some(shown)
+    }
+
     /// Draws the CAD model from the orbit camera, over the canvas colour. With no model it shows
     /// the canvas alone.
     fn render_cad_view(&mut self, vw: u32, vh: u32) -> VizResult<RgbaImage> {
-        render_cad_image(self.cad.as_deref(), self.orbit, vw, vh)
+        let model = self.display_cad();
+        render_cad_image(model.as_deref(), self.orbit, vw, vh, &self.section_lines)
     }
 
     /// Records one window event as pointer or text input, or as a keyboard shortcut.
@@ -471,6 +606,7 @@ impl Viewer {
                 (MouseButton::Left, ElementState::Pressed) => {
                     self.input.down = true;
                     self.input.pressed = true;
+                    self.press_shift = self.modifiers.shift();
                 }
                 (MouseButton::Left, ElementState::Released) => {
                     self.input.down = false;
@@ -770,9 +906,16 @@ impl Viewer {
                     self.orbit.yaw.to_bits(),
                     self.orbit.pitch.to_bits(),
                     self.orbit.zoom.to_bits(),
+                    self.orbit.pan[0].to_bits(),
+                    self.orbit.pan[1].to_bits(),
                 ]
             } else {
-                [0; 3]
+                [0; 5]
+            },
+            display: if state.mode == ViewMode::Cad {
+                cad_display_key(state)
+            } else {
+                ([0; 6], Vec::new())
             },
             cad_gen: if state.mode == ViewMode::Cad {
                 self.cad_gen
@@ -1211,6 +1354,142 @@ mod tests {
         viewer.slice_img = Some(RgbaImage::new(0, 0));
         viewer.draw_slice(&mut canvas, 40, 40);
         assert!(viewer.slice_rect.is_none());
+    }
+
+    #[test]
+    fn moving_the_explode_slider_or_the_pan_draws_the_view_again() {
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.cad = Some(Arc::new(tpt_nova_viz_cad::load_cad(&bracket()).unwrap()));
+        viewer.state.mode = ViewMode::Cad;
+        viewer.update_viewport(160, 120);
+        let first = viewer.view_key.clone();
+        viewer.state.explode = 0.5;
+        viewer.update_viewport(160, 120);
+        assert!(
+            viewer.view_key != first,
+            "the explode slider redraws the view"
+        );
+        let second = viewer.view_key.clone();
+        viewer.orbit.pan = [0.1, 0.0];
+        viewer.update_viewport(160, 120);
+        assert!(viewer.view_key != second, "a pan redraws the view");
+        let third = viewer.view_key.clone();
+        viewer.state.section_on = true;
+        viewer.update_viewport(160, 120);
+        assert!(
+            viewer.view_key != third,
+            "turning the section on redraws the view"
+        );
+    }
+
+    #[test]
+    fn a_section_outlines_the_cut_and_only_while_it_is_on() {
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.cad = Some(Arc::new(tpt_nova_viz_cad::load_cad(&bracket()).unwrap()));
+        viewer.state.mode = ViewMode::Cad;
+        viewer.display_cad();
+        assert!(
+            viewer.section_lines.is_empty(),
+            "no outline with the section off"
+        );
+        viewer.state.section_on = true;
+        viewer.display_cad();
+        assert!(!viewer.section_lines.is_empty(), "the cut has an outline");
+        viewer.state.section_on = false;
+        viewer.display_cad();
+        assert!(
+            viewer.section_lines.is_empty(),
+            "the outline goes with the section"
+        );
+    }
+
+    #[test]
+    fn the_explode_copy_is_reused_until_the_slider_moves_and_a_click_names_a_part() {
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.cad = Some(Arc::new(tpt_nova_viz_cad::load_cad(&bracket()).unwrap()));
+        viewer.state.mode = ViewMode::Cad;
+        let still = viewer.display_cad().unwrap();
+        viewer.state.explode = 0.5;
+        let moved = viewer.display_cad().unwrap();
+        let again = viewer.display_cad().unwrap();
+        assert!(
+            !Arc::ptr_eq(&still, &moved),
+            "the moved copy differs from the loaded model"
+        );
+        assert!(
+            Arc::ptr_eq(&moved, &again),
+            "the moved copy is reused while nothing changes"
+        );
+        let mut named = false;
+        for gy in 0..24 {
+            for gx in 0..32 {
+                viewer.input.pos = [
+                    SIDEBAR_W as f32 + gx as f32 * 5.0 + 2.5,
+                    gy as f32 * 5.0 + 2.5,
+                ];
+                viewer.pick_at_pointer(160, 120, false);
+                named |= viewer.state.picked.is_some();
+            }
+        }
+        assert!(named, "a point on the bracket names a part");
+    }
+
+    #[test]
+    fn shift_click_adds_and_removes_parts_and_a_plain_click_starts_again() {
+        let mut viewer = Viewer::new(phantom().unwrap());
+        viewer.cad = Some(Arc::new(tpt_nova_viz_cad::load_cad(&bracket()).unwrap()));
+        viewer.state.mode = ViewMode::Cad;
+        // Scan a grid once: note a point on each part and one point on nothing.
+        let mut on_part: Vec<([f32; 2], usize)> = Vec::new();
+        let mut on_nothing: Option<[f32; 2]> = None;
+        for gy in 0..24 {
+            for gx in 0..32 {
+                let p = [
+                    SIDEBAR_W as f32 + gx as f32 * 5.0 + 2.5,
+                    gy as f32 * 5.0 + 2.5,
+                ];
+                viewer.input.pos = p;
+                viewer.pick_at_pointer(160, 120, false);
+                match viewer.state.picked_nodes.first() {
+                    Some(&node) => on_part.push((p, node)),
+                    None => on_nothing = on_nothing.or(Some(p)),
+                }
+            }
+        }
+        let (pa, na) = on_part[0];
+        let (pb, nb) = on_part
+            .iter()
+            .copied()
+            .find(|&(_, n)| n != na)
+            .expect("the bracket has two visible parts");
+        let empty = on_nothing.expect("the grid has a point off the model");
+
+        let click = |viewer: &mut Viewer, p: [f32; 2], shift: bool| {
+            viewer.input.pos = p;
+            viewer.pick_at_pointer(160, 120, shift);
+        };
+        click(&mut viewer, pa, false);
+        assert_eq!(viewer.state.picked_nodes, vec![na]);
+        click(&mut viewer, pb, true);
+        assert_eq!(viewer.state.picked_nodes, vec![na, nb], "shift adds a part");
+        click(&mut viewer, pa, true);
+        assert_eq!(
+            viewer.state.picked_nodes,
+            vec![nb],
+            "shift on a picked part removes it"
+        );
+        click(&mut viewer, empty, true);
+        assert_eq!(
+            viewer.state.picked_nodes,
+            vec![nb],
+            "shift on nothing keeps the pick"
+        );
+        click(&mut viewer, empty, false);
+        assert!(
+            viewer.state.picked_nodes.is_empty(),
+            "a plain click on nothing clears"
+        );
+        assert!(viewer.state.picked.is_none());
     }
 
     #[test]

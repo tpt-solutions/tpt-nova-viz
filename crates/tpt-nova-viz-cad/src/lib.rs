@@ -44,7 +44,7 @@ pub use parser::{
 pub use render::render_model;
 #[cfg(feature = "render")]
 pub use render_scene::{cad_render_system, cad_scene, cad_world_scene};
-pub use section::{clip_model, plane_segments, SectionPlane};
+pub use section::{clip_model, clip_triangle, plane_segments, section_cap, SectionPlane};
 pub use selection::{cad_select_system, pick, CadSelection, PickHit};
 pub use step::parse_step;
 pub use stl::parse_stl;

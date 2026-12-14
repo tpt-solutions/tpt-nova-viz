@@ -64,6 +64,10 @@ pub struct CadMaterial {
     pub specular: Color,
     pub roughness: f32,
     pub metallic: f32,
+    /// Lights both faces of a surface alike, so a face the light does not reach is not left
+    /// at ambient only. Used for surfaces that are open to the light from either side, such as
+    /// a section cap. Off for ordinary materials.
+    pub double_lit: bool,
 }
 
 impl CadMaterial {
@@ -74,6 +78,7 @@ impl CadMaterial {
             specular: Color::rgb(0.04, 0.04, 0.04),
             roughness: 0.5,
             metallic: 0.0,
+            double_lit: false,
         }
     }
 }
