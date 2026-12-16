@@ -46,7 +46,7 @@ jobs:
           mkdir -p _site/samples
           cp samples/ball.nrrd _site/samples/ball.nrrd
           cp samples/real/CT_small.dcm _site/samples/CT_small.dcm
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-pages-artifact@v5
         with:
           path: _site
 
